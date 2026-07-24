@@ -19,26 +19,24 @@ export async function uploadImageToStorage(file: File, userId: string) {
 
   const ext = extensionByMime.get(file.type);
   if (!ext) throw new HttpError(400, "UPLOAD_TYPE_INVALID", "Rasm fayl turi noto'g'ri");
-  const storageKey = `reports/${userId}/${Date.now()}-${crypto.randomUUID()}.${ext}`;
+  const pathname = `reports/${userId}/${crypto.randomUUID()}.${ext}`;
 
   if (!env.BLOB_READ_WRITE_TOKEN) {
-    if (env.NODE_ENV === "production") {
-      throw new HttpError(503, "STORAGE_NOT_CONFIGURED", "Rasm saqlash xizmati sozlanmagan");
+    if (env.NODE_ENV !== "production") {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      return {
+        imageUrl: `data:${file.type};base64,${buffer.toString("base64")}`,
+        storageKey: `dev-data-url/${pathname}`,
+        mimeType: file.type,
+        size: file.size
+      };
     }
-    const buffer = Buffer.from(await file.arrayBuffer());
-    return {
-      imageUrl: `data:${file.type};base64,${buffer.toString("base64")}`,
-      storageKey: `dev-data-url/${storageKey}`,
-      mimeType: file.type,
-      size: file.size
-    };
   }
 
-  const blob = await put(storageKey, file, {
+  const blob = await put(pathname, file, {
     access: "public",
-    token: env.BLOB_READ_WRITE_TOKEN,
-    contentType: file.type,
-    addRandomSuffix: false
+    addRandomSuffix: true,
+    ...(env.BLOB_READ_WRITE_TOKEN ? { token: env.BLOB_READ_WRITE_TOKEN } : {})
   });
 
   return {

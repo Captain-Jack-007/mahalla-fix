@@ -14,7 +14,7 @@
     "set:webhook": "tsx scripts/set-webhook.ts"
   },
   "dependencies": {
-    "@vercel/blob": "^0.27.3",
+    "@vercel/blob": "^2.6.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.468.0",
     "mongodb": "^6.12.0",

@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { parseAdminUserIds } from "../../lib/env";
+import { parseAdminUserIds, parseEnvBoolean } from "../../lib/env";
 import { validateTelegramInitData } from "../../lib/auth/validate-init-data";
+import { mongoUriHasDatabaseName, resolveMongoDatabaseName } from "../../lib/mongo-config";
 
 describe("Telegram auth", () => {
   it("validates official initData hash and auth_date freshness", () => {
@@ -34,6 +35,30 @@ describe("Telegram auth", () => {
 
   it("parses admin allowlist deterministically", () => {
     expect(parseAdminUserIds("123, 456,,789")).toEqual(new Set(["123", "456", "789"]));
+  });
+
+  it("parses boolean environment strings without treating false as truthy", () => {
+    expect(parseEnvBoolean("true")).toBe(true);
+    expect(parseEnvBoolean("false")).toBe(false);
+    expect(parseEnvBoolean(true)).toBe(true);
+    expect(parseEnvBoolean(undefined)).toBeUndefined();
+  });
+
+  it("derives MongoDB database name from shared Atlas URI path", () => {
+    const uri = "mongodb+srv://user:password@cluster.mongodb.net/shared_database?retryWrites=true&w=majority";
+
+    expect(resolveMongoDatabaseName({ uri, nodeEnv: "production" })).toBe("shared_database");
+    expect(mongoUriHasDatabaseName(uri)).toBe(true);
+  });
+
+  it("lets MONGODB_DB override the URI database and fails closed in production without either", () => {
+    const uri = "mongodb+srv://user:password@cluster.mongodb.net/shared_database?retryWrites=true&w=majority";
+
+    expect(resolveMongoDatabaseName({ uri, override: "override_db", nodeEnv: "production" })).toBe("override_db");
+    expect(() => resolveMongoDatabaseName({
+      uri: "mongodb+srv://user:password@cluster.mongodb.net/?retryWrites=true&w=majority",
+      nodeEnv: "production"
+    })).toThrow(/database name/i);
   });
 });
 

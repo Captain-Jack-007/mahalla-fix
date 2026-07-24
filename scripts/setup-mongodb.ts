@@ -1,5 +1,10 @@
-import { ensureMongoIndexes } from "../lib/db";
+import "./load-env";
+import { closeMongoClient, ensureMongoIndexes } from "../lib/db";
 
-await ensureMongoIndexes();
+try {
+  await ensureMongoIndexes();
 
-console.log("MongoDB indexes are ready.");
+  console.log("MongoDB indexes are ready.");
+} finally {
+  await closeMongoClient();
+}

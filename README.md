@@ -24,8 +24,9 @@ pnpm db:setup
 For local development and real deployment, use MongoDB:
 
 ```env
-MONGODB_URI=mongodb+srv://...
-MONGODB_DB=mahalla_fix
+MONGODB_URI=mongodb+srv://USER:PASSWORD@cluster.mongodb.net/YOUR_DATABASE?retryWrites=true&w=majority
+# Optional override when the URI does not include a database name.
+MONGODB_DB=
 ```
 
 For local UI rehearsal without real Telegram/AI/storage services:
@@ -43,11 +44,11 @@ Use MongoDB Atlas or another managed MongoDB deployment compatible with the offi
 1. Create a MongoDB Atlas cluster.
 2. Create a database user with read/write access to the Mahalla Fix database.
 3. Add Vercel outbound access according to your security policy.
-4. Set the connection string and database name:
+4. Set the connection string. Put the database name in the URI path for shared clusters, or set `MONGODB_DB` as an override:
 
 ```env
-MONGODB_URI=mongodb+srv://user:password@cluster.mongodb.net/?retryWrites=true&w=majority
-MONGODB_DB=mahalla_fix
+MONGODB_URI=mongodb+srv://user:password@cluster.mongodb.net/shared_database?retryWrites=true&w=majority
+MONGODB_DB=
 ```
 
 Create required indexes:
@@ -66,22 +67,25 @@ MongoDB stores application metadata and records only. Uploaded images remain in 
 
 ## Vercel Blob Setup
 
-1. Create or connect Vercel Blob storage to the Vercel project.
-2. Set `BLOB_READ_WRITE_TOKEN` in Vercel environment variables.
-3. Keep uploads server-side through `POST /api/uploads`.
-4. Test JPEG, PNG, WebP, oversized, and invalid file uploads.
+1. Create a separate Public Vercel Blob store named `mahalla-fix-public-images`.
+2. Connect that Public Blob store to the Mahalla Fix Vercel project.
+3. Use Vercel OIDC authentication for deployed uploads. Do not set `BLOB_READ_WRITE_TOKEN` for the hackathon deployment.
+4. Keep uploads server-side through `POST /api/uploads`.
+5. Test JPEG, PNG, WebP, oversized, and invalid file uploads.
 
-The client never receives the Blob token.
+`BLOB_READ_WRITE_TOKEN` is optional only for legacy or local token-based authentication. The client never receives a Blob token.
 
-## Gemini Setup
+## Qwen Vision Setup
 
-1. Create a Gemini API key.
-2. Set `AI_PROVIDER=gemini`.
-3. Set `AI_MODEL=gemini-1.5-flash` or the chosen Gemini Vision-capable model.
+1. Create a Qwen / DashScope API key.
+2. Set `AI_PROVIDER=qwen`.
+3. Set `AI_MODEL=qwen-vl-plus` or the chosen Qwen vision-capable model.
 4. Set `AI_API_KEY`.
-5. Keep `AI_MOCK_MODE=false` for production and judging.
+5. Set `AI_BASE_URL` when using a non-default OpenAI-compatible Qwen endpoint.
+6. Keep `AI_MOCK_MODE=false` for production and judging.
 
 The AI route is `POST /api/ai/analyze`, runs on the Node.js runtime, and has a 60 second max duration.
+The prompt asks Qwen to return strict JSON and to write the official description in the active citizen language: Uzbek Latin for `uz`, Russian for `ru`.
 
 ## Required Production Environment
 
@@ -96,18 +100,20 @@ TELEGRAM_ADMIN_CHAT_ID=
 TELEGRAM_ADMIN_USER_IDS=
 TELEGRAM_AUTH_MAX_AGE_SECONDS=86400
 
-MONGODB_URI=mongodb+srv://...
-MONGODB_DB=mahalla_fix
+MONGODB_URI=mongodb+srv://USER:PASSWORD@cluster.mongodb.net/YOUR_DATABASE?retryWrites=true&w=majority
+MONGODB_DB=
 
-AI_PROVIDER=gemini
+AI_PROVIDER=qwen
 AI_API_KEY=
-AI_MODEL=gemini-1.5-flash
+AI_MODEL=qwen-vl-plus
+AI_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1
 AI_MOCK_MODE=false
 
 SESSION_SECRET=
 ENABLE_DEV_AUTH_MOCK=false
 
 STORAGE_PROVIDER=vercel_blob
+# Optional legacy/local fallback only. Leave empty on Vercel when using OIDC.
 BLOB_READ_WRITE_TOKEN=
 MAX_UPLOAD_BYTES=10485760
 ```
@@ -188,10 +194,10 @@ The webhook call without the Telegram secret should fail safely.
 ## Production Checklist
 
 - [ ] One root Next.js app is deployed as one Vercel project.
-- [ ] `MONGODB_URI` and `MONGODB_DB` point to MongoDB Atlas.
+- [ ] `MONGODB_URI` points to MongoDB Atlas and includes the database name, or `MONGODB_DB` is set.
 - [ ] MongoDB indexes are created with `pnpm db:setup`.
-- [ ] `BLOB_READ_WRITE_TOKEN` is set and real image upload works.
-- [ ] Gemini analyzes real pothole, water-leak, infrastructure-damage, unrelated, and unclear images.
+- [ ] Public Vercel Blob store `mahalla-fix-public-images` is connected and real image upload works through OIDC.
+- [ ] Qwen analyzes real pothole, water-leak, infrastructure-damage, unrelated, and unclear images.
 - [ ] `TELEGRAM_WEBHOOK_SECRET` is set and invalid webhook requests are rejected.
 - [ ] `/start` returns the Mini App button.
 - [ ] Mini App opens inside Telegram mobile.

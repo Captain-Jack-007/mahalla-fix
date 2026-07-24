@@ -1,5 +1,6 @@
 import { ClientSession, Collection, Db, MongoClient, ObjectId } from "mongodb";
 import type { TicketCategory, TicketSeverity, TicketStatus } from "@/lib/tickets/categories";
+import { resolveMongoDatabaseName } from "@/lib/mongo-config";
 
 export type UserDocument = {
   _id: ObjectId;
@@ -99,7 +100,20 @@ export async function getMongoClient(): Promise<MongoClient> {
 
 export async function getDb(): Promise<Db> {
   const client = await getMongoClient();
-  return client.db(process.env.MONGODB_DB || "mahalla_fix");
+  return client.db(resolveMongoDatabaseName({
+    uri: process.env.MONGODB_URI ?? "",
+    override: process.env.MONGODB_DB,
+    nodeEnv: process.env.NODE_ENV
+  }));
+}
+
+export async function closeMongoClient(): Promise<void> {
+  if (!globalForMongo.mongoClientPromise && !globalForMongo.mongoClient) return;
+  const client = globalForMongo.mongoClient ?? await globalForMongo.mongoClientPromise;
+  await client?.close();
+  delete globalForMongo.mongoClient;
+  delete globalForMongo.mongoClientPromise;
+  delete globalForMongo.mongoIndexesReady;
 }
 
 export async function getCollections() {

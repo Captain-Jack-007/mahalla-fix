@@ -1,3 +1,4 @@
+import "./load-env";
 import { env } from "../lib/env";
 
 if (!env.TELEGRAM_BOT_TOKEN) throw new Error("TELEGRAM_BOT_TOKEN is required");
