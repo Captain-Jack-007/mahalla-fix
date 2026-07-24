@@ -1,0 +1,5 @@
+apps/
+packages/
+coverage/
+*.db
+*.db-journal
