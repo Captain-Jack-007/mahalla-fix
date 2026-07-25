@@ -14,6 +14,7 @@ export const uz = {
     retry: "Qayta urinish",
     continue: "Davom etish",
     edit: "Tahrirlash",
+    cancel: "Bekor qilish",
     refresh: "Yangilash",
     close: "Yopish",
     manual: "Qo'lda",

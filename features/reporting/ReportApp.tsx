@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -36,6 +36,18 @@ import { waitForTelegramInitData } from "@/features/telegram/webapp";
 import { formatLocalizedDate, formatLocalizedDateTime, type Locale } from "@/lib/i18n/config";
 import { useI18n, type Dictionary } from "@/lib/i18n/provider";
 import { apiRequest } from "./api-client";
+import {
+  applyCompletedUploadToDraft,
+  createPersistedReportDraft,
+  isEmptyReportDraft,
+  persistReportDraft,
+  readPersistedReportDraft,
+  reportDraftStorageKey,
+  resetReportDraft,
+  revokeLocalObjectUrl,
+  shouldResetDraftForInitialReportView,
+  type ReportDraft
+} from "./draft-state";
 import { uploadAcceptAttribute } from "@/lib/storage/upload-rules";
 import {
   compressImageForUpload,
@@ -44,33 +56,14 @@ import {
   uploadReportImage,
   validateSourceImage
 } from "./image-upload";
+import { previousReportStep, type ReportStep } from "./report-flow";
 
 const LeafletMap = dynamic(() => import("@/components/LeafletMap").then((module) => module.LeafletMap), {
   ssr: false,
   loading: () => <div className="map-shell" aria-hidden="true" />
 });
 
-type Step = "home" | "upload" | "location" | "analyzing" | "review" | "created" | "reports" | "detail";
 type AuthState = { status: "loading" } | { status: "ready"; token: string } | { status: "error"; message: string };
-type Draft = {
-  imageUrl: string | null;
-  storageKey: string | null;
-  localPreviewUrl: string | null;
-  imageMimeType: string | null;
-  imageSize: number | null;
-  originalImageSize: number | null;
-  originalFilename: string | null;
-  imageWidth: number | null;
-  imageHeight: number | null;
-  location: { lat: number; lng: number } | null;
-  address: string | null;
-  analysis: IncidentAnalysis | null;
-  category: TicketCategory;
-  severity: TicketSeverity;
-  description: string;
-  idempotencyKey: string;
-  lowConfidenceConfirmed: boolean;
-};
 type TicketDto = {
   id: string;
   publicTicketId: string;
@@ -99,11 +92,11 @@ type TicketDto = {
 const defaultPosition = { lat: 41.3111, lng: 69.2797 };
 type UploadState = { stage: "idle" | ImageProcessingStage | "uploading"; progress: number | null; originalSize: number | null; processedSize: number | null };
 
-export function ReportApp({ initialView, initialTicketId }: { initialView: Step; initialTicketId?: string }) {
+export function ReportApp({ initialView, initialTicketId }: { initialView: ReportStep; initialTicketId?: string }) {
   const { locale, dictionary: t, setLocale } = useI18n();
-  const [step, setStep] = useState<Step>(initialView);
+  const [step, setStep] = useState<ReportStep>(initialView);
   const [auth, setAuth] = useState<AuthState>({ status: "loading" });
-  const [draft, setDraft] = useDraftState();
+  const [draft, setDraft] = useDraftState(initialView);
   const [tickets, setTickets] = useState<TicketDto[]>([]);
   const [selectedTicket, setSelectedTicket] = useState<TicketDto | null>(null);
   const [createdTicket, setCreatedTicket] = useState<TicketDto | null>(null);
@@ -111,6 +104,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
   const [uploadState, setUploadState] = useState<UploadState>({ stage: "idle", progress: null, originalSize: null, processedSize: null });
   const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const uploadGenerationRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -163,12 +157,14 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
     const validation = validateSourceImage(file);
     if (!validation.ok) return setError(errorMessageByCode(validation.code, t) ?? t.errors.invalidImage);
     if (auth.status !== "ready") return setError(t.errors.authNotReady);
+    const uploadGeneration = uploadGenerationRef.current + 1;
+    uploadGenerationRef.current = uploadGeneration;
     setPendingImageFile(file);
     setBusy(true);
     const preview = URL.createObjectURL(file);
     setUploadState({ stage: "preparing", progress: null, originalSize: file.size, processedSize: null });
     setDraft((current) => {
-      revokeLocalPreview(current.localPreviewUrl);
+      revokeLocalObjectUrl(current.localPreviewUrl);
       return {
         ...current,
         imageUrl: null,
@@ -187,36 +183,87 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
     });
     try {
       const compressed = await compressImageForUpload(file, {
-        onStage: (stage) => setUploadState((current) => ({ ...current, stage, progress: null }))
+        onStage: (stage) => {
+          if (uploadGenerationRef.current === uploadGeneration) {
+            setUploadState((current) => ({ ...current, stage, progress: null }));
+          }
+        }
       });
+      if (uploadGenerationRef.current !== uploadGeneration) {
+        revokeLocalObjectUrl(preview);
+        return;
+      }
       setUploadState({ stage: "uploading", progress: 0, originalSize: compressed.originalSize, processedSize: compressed.compressedSize });
       const uploaded = await uploadReportImage({
         file: compressed.file,
         token: auth.token,
-        onProgress: (progress) => setUploadState((current) => ({ ...current, stage: "uploading", progress }))
+        onProgress: (progress) => {
+          if (uploadGenerationRef.current === uploadGeneration) {
+            setUploadState((current) => ({ ...current, stage: "uploading", progress }));
+          }
+        }
       });
-      setDraft((current) => ({
-        ...current,
-        imageUrl: uploaded.imageUrl,
-        storageKey: uploaded.storageKey,
-        localPreviewUrl: preview,
-        imageMimeType: uploaded.mimeType,
-        imageSize: uploaded.size,
-        originalImageSize: compressed.originalSize,
-        originalFilename: compressed.originalFilename,
-        imageWidth: compressed.width,
-        imageHeight: compressed.height,
-        analysis: null,
-        description: "",
-        lowConfidenceConfirmed: false
+      if (uploadGenerationRef.current !== uploadGeneration) {
+        revokeLocalObjectUrl(preview);
+        return;
+      }
+      setDraft((current) => applyCompletedUploadToDraft({
+        current,
+        uploadGeneration,
+        currentGeneration: uploadGenerationRef.current,
+        patch: {
+          imageUrl: uploaded.imageUrl,
+          storageKey: uploaded.storageKey,
+          localPreviewUrl: preview,
+          imageMimeType: uploaded.mimeType,
+          imageSize: uploaded.size,
+          originalImageSize: compressed.originalSize,
+          originalFilename: compressed.originalFilename,
+          imageWidth: compressed.width,
+          imageHeight: compressed.height
+        }
       }));
       setPendingImageFile(null);
     } catch (caught) {
-      setError(localizedError(caught, t, uploadFallbackMessage(caught, t)));
+      if (uploadGenerationRef.current === uploadGeneration) {
+        setError(localizedError(caught, t, uploadFallbackMessage(caught, t)));
+      }
     } finally {
-      setBusy(false);
-      setUploadState((current) => ({ ...current, stage: "idle", progress: null }));
+      if (uploadGenerationRef.current === uploadGeneration) {
+        setBusy(false);
+        setUploadState((current) => ({ ...current, stage: "idle", progress: null }));
+      }
     }
+  }
+
+  function resetCurrentReportDraft() {
+    uploadGenerationRef.current += 1;
+    setPendingImageFile(null);
+    setError(null);
+    setBusy(false);
+    setUploadState({ stage: "idle", progress: null, originalSize: null, processedSize: null });
+    setDraft((current) => resetReportDraft({
+      current,
+      localStorage,
+      sessionStorage
+    }));
+  }
+
+  function startNewReport() {
+    resetCurrentReportDraft();
+    setCreatedTicket(null);
+    setSelectedTicket(null);
+    setStep("upload");
+  }
+
+  function cancelReport() {
+    resetCurrentReportDraft();
+    setStep("home");
+  }
+
+  function goBack() {
+    setError(null);
+    setStep(previousReportStep(step));
   }
 
   function requestLocation() {
@@ -284,7 +331,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
       });
       setCreatedTicket(response.ticket);
       setSelectedTicket(response.ticket);
-      setDraft(emptyDraft());
+      resetCurrentReportDraft();
       setStep("created");
     } catch (caught) {
       setError(localizedError(caught, t, t.errors.ticketCreateFailed));
@@ -328,28 +375,27 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 
   return (
     <Shell>
-      <AppHeader locale={locale} setLocale={setLocale} showBack={step !== "home"} onBack={() => { setError(null); setStep(step === "detail" ? "reports" : "home"); }} t={t} />
+      <AppHeader locale={locale} setLocale={setLocale} showBack={step !== "home"} onBack={goBack} t={t} />
       {error && <InlineAlert message={error} onClose={() => setError(null)} t={t} />}
-      {step === "home" && <HomeScreen openCount={openCount} tickets={tickets.slice(0, 3)} locale={locale} t={t} onStart={() => setStep("upload")} onReports={() => setStep("reports")} onTicket={(id) => void openTicket(id)} />}
+      {step === "home" && <HomeScreen openCount={openCount} tickets={tickets.slice(0, 3)} locale={locale} t={t} onStart={startNewReport} onReports={() => setStep("reports")} onTicket={(id) => void openTicket(id)} />}
       {step === "upload" && <UploadScreen draft={draft} busy={busy} uploadState={uploadState} t={t} onFile={uploadImage} onRetry={pendingImageFile ? () => { void uploadImage(pendingImageFile); } : undefined} onNext={() => setStep("location")} onReplace={() => {
+        uploadGenerationRef.current += 1;
         setPendingImageFile(null);
+        setBusy(false);
+        setUploadState({ stage: "idle", progress: null, originalSize: null, processedSize: null });
         setDraft((current) => {
-          revokeLocalPreview(current.localPreviewUrl);
+          revokeLocalObjectUrl(current.localPreviewUrl);
           return { ...current, imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, originalFilename: null, imageWidth: null, imageHeight: null };
         });
-      }} />}
+      }} onCancel={cancelReport} />}
       {step === "location" && <LocationScreen draft={draft} busy={busy} t={t} onRequestLocation={requestLocation} onLocationChange={(location) => setDraft((current) => ({ ...current, location }))} onNext={analyzeDraft} />}
       {step === "analyzing" && <AnalyzingScreen t={t} />}
       {step === "review" && <ReviewScreen draft={draft} busy={busy} t={t} onDraft={setDraft} onBackLocation={() => setStep("location")} onSubmit={submitTicket} />}
-      {step === "created" && createdTicket && <CreatedScreen ticket={createdTicket} t={t} onDetail={() => setStep("detail")} onNew={() => setStep("upload")} onHome={() => setStep("home")} />}
-      {step === "reports" && <ReportsScreen tickets={tickets} busy={busy} locale={locale} t={t} onRefresh={() => void loadTickets(auth.token)} onTicket={(id) => void openTicket(id)} onStart={() => setStep("upload")} />}
+      {step === "created" && createdTicket && <CreatedScreen ticket={createdTicket} t={t} onDetail={() => setStep("detail")} onNew={startNewReport} onHome={() => setStep("home")} />}
+      {step === "reports" && <ReportsScreen tickets={tickets} busy={busy} locale={locale} t={t} onRefresh={() => void loadTickets(auth.token)} onTicket={(id) => void openTicket(id)} onStart={startNewReport} />}
       {step === "detail" && selectedTicket && <TicketDetail ticket={selectedTicket} locale={locale} t={t} />}
     </Shell>
   );
-}
-
-function emptyDraft(): Draft {
-  return { imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, originalFilename: null, imageWidth: null, imageHeight: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
 }
 
 function createDevelopmentMockAuthBody(outsideTelegram: boolean): { devMock: true } | null {
@@ -357,21 +403,28 @@ function createDevelopmentMockAuthBody(outsideTelegram: boolean): { devMock: tru
   return { devMock: true };
 }
 
-function useDraftState() {
-  const [draft, setDraft] = useState<Draft>(() => {
-    try {
-      const stored = localStorage.getItem("mahalla.draft");
-      return stored ? sanitizeStoredDraft({ ...emptyDraft(), ...JSON.parse(stored), localPreviewUrl: null }) : emptyDraft();
-    } catch {
-      return emptyDraft();
+function useDraftState(initialView: ReportStep) {
+  const [draft, setDraft] = useState<ReportDraft>(() => {
+    const localStorage = getBrowserLocalStorage();
+    const sessionStorage = getBrowserSessionStorage();
+    if (shouldResetDraftForInitialReportView({ initialView, navigationType: getBrowserNavigationType() })) {
+      return resetReportDraft({
+        current: readPersistedReportDraft(localStorage),
+        localStorage,
+        sessionStorage
+      });
     }
+    return readPersistedReportDraft(localStorage);
   });
   useEffect(() => {
+    const storage = getBrowserLocalStorage();
     try {
-      localStorage.setItem("mahalla.draft", JSON.stringify(toPersistedDraft(draft)));
+      persistReportDraft(draft, storage);
     } catch (error) {
       if (isStorageQuotaError(error)) {
-        localStorage.setItem("mahalla.draft", JSON.stringify(toPersistedDraft({ ...draft, imageUrl: null, storageKey: null, localPreviewUrl: null })));
+        const lightDraft = createPersistedReportDraft({ ...draft, imageUrl: null, storageKey: null, localPreviewUrl: null });
+        if (isEmptyReportDraft(lightDraft)) storage?.removeItem(reportDraftStorageKey);
+        else storage?.setItem(reportDraftStorageKey, JSON.stringify(lightDraft));
         return;
       }
       throw error;
@@ -380,21 +433,22 @@ function useDraftState() {
   return [draft, setDraft] as const;
 }
 
-function sanitizeStoredDraft(draft: Draft): Draft {
-  if (!draft.imageUrl?.startsWith("data:")) return draft;
-  return { ...draft, imageUrl: null, storageKey: null, localPreviewUrl: null };
+function getBrowserLocalStorage() {
+  return typeof window === "undefined" ? null : window.localStorage;
 }
 
-function toPersistedDraft(draft: Draft): Draft {
-  return sanitizeStoredDraft({ ...draft, localPreviewUrl: null });
+function getBrowserSessionStorage() {
+  return typeof window === "undefined" ? null : window.sessionStorage;
+}
+
+function getBrowserNavigationType(): string | null {
+  if (typeof performance === "undefined" || typeof performance.getEntriesByType !== "function") return null;
+  const [navigation] = performance.getEntriesByType("navigation") as PerformanceNavigationTiming[];
+  return navigation?.type ?? null;
 }
 
 function isStorageQuotaError(error: unknown): boolean {
   return error instanceof DOMException && (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED");
-}
-
-function revokeLocalPreview(url: string | null) {
-  if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -470,8 +524,8 @@ function HomeScreen({ openCount, tickets, locale, t, onStart, onReports, onTicke
   );
 }
 
-function UploadScreen({ draft, busy, uploadState, t, onFile, onRetry, onNext, onReplace }: {
-  draft: Draft;
+function UploadScreen({ draft, busy, uploadState, t, onFile, onRetry, onNext, onReplace, onCancel }: {
+  draft: ReportDraft;
   busy: boolean;
   uploadState: UploadState;
   t: Dictionary;
@@ -479,6 +533,7 @@ function UploadScreen({ draft, busy, uploadState, t, onFile, onRetry, onNext, on
   onRetry: (() => void) | undefined;
   onNext: () => void;
   onReplace: () => void;
+  onCancel: () => void;
 }) {
   const previewUrl = draft.localPreviewUrl ?? draft.imageUrl;
   return (
@@ -511,6 +566,7 @@ function UploadScreen({ draft, busy, uploadState, t, onFile, onRetry, onNext, on
           {busy && <span>{uploadStageLabel(uploadState.stage, t)}{typeof uploadState.progress === "number" ? ` ${Math.round(uploadState.progress)}%` : ""}</span>}
         </div>
       )}
+      <button className="button text large" type="button" disabled={busy} onClick={onCancel}>{t.common.cancel}</button>
       <BottomAction><button className="button primary large" disabled={!draft.imageUrl || busy} onClick={onNext}>{busy ? <Loader2 className="spin" size={20} /> : <ChevronRight size={20} />} {t.common.continue}</button></BottomAction>
     </section>
   );
@@ -525,7 +581,7 @@ function uploadStageLabel(stage: UploadState["stage"], t: Dictionary): string {
 }
 
 function LocationScreen({ draft, busy, t, onRequestLocation, onLocationChange, onNext }: {
-  draft: Draft;
+  draft: ReportDraft;
   busy: boolean;
   t: Dictionary;
   onRequestLocation: () => void;
@@ -569,10 +625,10 @@ function AnalyzingScreen({ t }: { t: Dictionary }) {
 }
 
 function ReviewScreen({ draft, busy, t, onDraft, onBackLocation, onSubmit }: {
-  draft: Draft;
+  draft: ReportDraft;
   busy: boolean;
   t: Dictionary;
-  onDraft: React.Dispatch<React.SetStateAction<Draft>>;
+  onDraft: React.Dispatch<React.SetStateAction<ReportDraft>>;
   onBackLocation: () => void;
   onSubmit: () => void;
 }) {

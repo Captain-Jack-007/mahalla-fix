@@ -16,6 +16,7 @@ export const ru: TranslationDictionary = {
     retry: "Повторить",
     continue: "Продолжить",
     edit: "Изменить",
+    cancel: "Отмена",
     refresh: "Обновить",
     close: "Закрыть",
     manual: "Вручную",
