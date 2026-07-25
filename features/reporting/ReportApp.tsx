@@ -36,7 +36,14 @@ import { waitForTelegramInitData } from "@/features/telegram/webapp";
 import { formatLocalizedDate, formatLocalizedDateTime, type Locale } from "@/lib/i18n/config";
 import { useI18n, type Dictionary } from "@/lib/i18n/provider";
 import { apiRequest } from "./api-client";
-import { compressImageForUpload, formatFileSize, isSupportedUploadType, uploadReportImage } from "./image-upload";
+import { uploadAcceptAttribute } from "@/lib/storage/upload-rules";
+import {
+  compressImageForUpload,
+  formatFileSize,
+  type ImageProcessingStage,
+  uploadReportImage,
+  validateSourceImage
+} from "./image-upload";
 
 const LeafletMap = dynamic(() => import("@/components/LeafletMap").then((module) => module.LeafletMap), {
   ssr: false,
@@ -52,6 +59,9 @@ type Draft = {
   imageMimeType: string | null;
   imageSize: number | null;
   originalImageSize: number | null;
+  originalFilename: string | null;
+  imageWidth: number | null;
+  imageHeight: number | null;
   location: { lat: number; lng: number } | null;
   address: string | null;
   analysis: IncidentAnalysis | null;
@@ -87,8 +97,7 @@ type TicketDto = {
 };
 
 const defaultPosition = { lat: 41.3111, lng: 69.2797 };
-const supportedImageTypes = ["image/jpeg", "image/png", "image/webp"];
-const maxUploadBytes = 10 * 1024 * 1024;
+type UploadState = { stage: "idle" | ImageProcessingStage | "uploading"; progress: number | null; originalSize: number | null; processedSize: number | null };
 
 export function ReportApp({ initialView, initialTicketId }: { initialView: Step; initialTicketId?: string }) {
   const { locale, dictionary: t, setLocale } = useI18n();
@@ -99,7 +108,8 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
   const [selectedTicket, setSelectedTicket] = useState<TicketDto | null>(null);
   const [createdTicket, setCreatedTicket] = useState<TicketDto | null>(null);
   const [busy, setBusy] = useState(false);
-  const [uploadState, setUploadState] = useState<{ stage: "idle" | "compressing" | "uploading"; progress: number | null }>({ stage: "idle", progress: null });
+  const [uploadState, setUploadState] = useState<UploadState>({ stage: "idle", progress: null, originalSize: null, processedSize: null });
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -150,20 +160,40 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 
   async function uploadImage(file: File) {
     setError(null);
-    setDraft((current) => ({ ...current, originalImageSize: file.size }));
-    if (!isSupportedUploadType(file.type)) return setError(t.errors.invalidImage);
-    if (file.size > maxUploadBytes) return setError(t.errors.oversizedImage);
+    const validation = validateSourceImage(file);
+    if (!validation.ok) return setError(errorMessageByCode(validation.code, t) ?? t.errors.invalidImage);
     if (auth.status !== "ready") return setError(t.errors.authNotReady);
+    setPendingImageFile(file);
     setBusy(true);
     const preview = URL.createObjectURL(file);
+    setUploadState({ stage: "preparing", progress: null, originalSize: file.size, processedSize: null });
+    setDraft((current) => {
+      revokeLocalPreview(current.localPreviewUrl);
+      return {
+        ...current,
+        imageUrl: null,
+        storageKey: null,
+        localPreviewUrl: preview,
+        imageMimeType: null,
+        imageSize: null,
+        originalImageSize: file.size,
+        originalFilename: file.name,
+        imageWidth: null,
+        imageHeight: null,
+        analysis: null,
+        description: "",
+        lowConfidenceConfirmed: false
+      };
+    });
     try {
-      setUploadState({ stage: "compressing", progress: null });
-      const compressed = await compressImageForUpload(file);
-      setUploadState({ stage: "uploading", progress: 0 });
+      const compressed = await compressImageForUpload(file, {
+        onStage: (stage) => setUploadState((current) => ({ ...current, stage, progress: null }))
+      });
+      setUploadState({ stage: "uploading", progress: 0, originalSize: compressed.originalSize, processedSize: compressed.compressedSize });
       const uploaded = await uploadReportImage({
         file: compressed.file,
         token: auth.token,
-        onProgress: (progress) => setUploadState({ stage: "uploading", progress })
+        onProgress: (progress) => setUploadState((current) => ({ ...current, stage: "uploading", progress }))
       });
       setDraft((current) => ({
         ...current,
@@ -173,16 +203,19 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
         imageMimeType: uploaded.mimeType,
         imageSize: uploaded.size,
         originalImageSize: compressed.originalSize,
+        originalFilename: compressed.originalFilename,
+        imageWidth: compressed.width,
+        imageHeight: compressed.height,
         analysis: null,
         description: "",
         lowConfidenceConfirmed: false
       }));
+      setPendingImageFile(null);
     } catch (caught) {
-      URL.revokeObjectURL(preview);
       setError(localizedError(caught, t, uploadFallbackMessage(caught, t)));
     } finally {
       setBusy(false);
-      setUploadState({ stage: "idle", progress: null });
+      setUploadState((current) => ({ ...current, stage: "idle", progress: null }));
     }
   }
 
@@ -298,7 +331,13 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
       <AppHeader locale={locale} setLocale={setLocale} showBack={step !== "home"} onBack={() => { setError(null); setStep(step === "detail" ? "reports" : "home"); }} t={t} />
       {error && <InlineAlert message={error} onClose={() => setError(null)} t={t} />}
       {step === "home" && <HomeScreen openCount={openCount} tickets={tickets.slice(0, 3)} locale={locale} t={t} onStart={() => setStep("upload")} onReports={() => setStep("reports")} onTicket={(id) => void openTicket(id)} />}
-      {step === "upload" && <UploadScreen draft={draft} busy={busy} uploadState={uploadState} t={t} onFile={uploadImage} onNext={() => setStep("location")} onReplace={() => setDraft((current) => ({ ...current, imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null }))} />}
+      {step === "upload" && <UploadScreen draft={draft} busy={busy} uploadState={uploadState} t={t} onFile={uploadImage} onRetry={pendingImageFile ? () => { void uploadImage(pendingImageFile); } : undefined} onNext={() => setStep("location")} onReplace={() => {
+        setPendingImageFile(null);
+        setDraft((current) => {
+          revokeLocalPreview(current.localPreviewUrl);
+          return { ...current, imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, originalFilename: null, imageWidth: null, imageHeight: null };
+        });
+      }} />}
       {step === "location" && <LocationScreen draft={draft} busy={busy} t={t} onRequestLocation={requestLocation} onLocationChange={(location) => setDraft((current) => ({ ...current, location }))} onNext={analyzeDraft} />}
       {step === "analyzing" && <AnalyzingScreen t={t} />}
       {step === "review" && <ReviewScreen draft={draft} busy={busy} t={t} onDraft={setDraft} onBackLocation={() => setStep("location")} onSubmit={submitTicket} />}
@@ -310,7 +349,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 }
 
 function emptyDraft(): Draft {
-  return { imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
+  return { imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, originalFilename: null, imageWidth: null, imageHeight: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
 }
 
 function createDevelopmentMockAuthBody(outsideTelegram: boolean): { devMock: true } | null {
@@ -352,6 +391,10 @@ function toPersistedDraft(draft: Draft): Draft {
 
 function isStorageQuotaError(error: unknown): boolean {
   return error instanceof DOMException && (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED");
+}
+
+function revokeLocalPreview(url: string | null) {
+  if (url?.startsWith("blob:")) URL.revokeObjectURL(url);
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
@@ -427,42 +470,58 @@ function HomeScreen({ openCount, tickets, locale, t, onStart, onReports, onTicke
   );
 }
 
-function UploadScreen({ draft, busy, uploadState, t, onFile, onNext, onReplace }: {
+function UploadScreen({ draft, busy, uploadState, t, onFile, onRetry, onNext, onReplace }: {
   draft: Draft;
   busy: boolean;
-  uploadState: { stage: "idle" | "compressing" | "uploading"; progress: number | null };
+  uploadState: UploadState;
   t: Dictionary;
   onFile: (file: File) => void;
+  onRetry: (() => void) | undefined;
   onNext: () => void;
   onReplace: () => void;
 }) {
+  const previewUrl = draft.localPreviewUrl ?? draft.imageUrl;
   return (
-    <section className="screen">
+    <section className="screen upload-screen">
       <ProgressSteps active="photo" t={t} />
       <ScreenTitle title={t.upload.title} text={t.upload.text} />
-      {draft.imageUrl ? (
+      {previewUrl ? (
         <div className="preview-block">
-          <img src={draft.localPreviewUrl ?? draft.imageUrl} alt={t.upload.previewAlt} />
-          <button className="button secondary" onClick={onReplace}><RefreshCw size={18} /> {t.upload.replace}</button>
+          <div className="image-preview-frame">
+            <img src={previewUrl} alt={t.upload.previewAlt} />
+          </div>
+          <div className="preview-actions">
+            <button className="button secondary" onClick={onReplace} disabled={busy}><RefreshCw size={18} /> {t.upload.replace}</button>
+            {!draft.imageUrl && onRetry && <button className="button text" onClick={onRetry} disabled={busy}>{t.common.retry}</button>}
+          </div>
         </div>
       ) : (
         <label className="upload-target">
           <span className="upload-icon"><Camera size={30} /></span>
           <span>{t.upload.chooser}</span>
           <small>{t.upload.helper}</small>
-          <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); event.currentTarget.value = ""; }} />
+          <input type="file" accept={uploadAcceptAttribute} capture="environment" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); event.currentTarget.value = ""; }} />
         </label>
       )}
-      {(draft.originalImageSize || draft.imageSize || busy) && (
+      {(draft.originalImageSize || draft.imageSize || uploadState.originalSize || uploadState.processedSize || busy) && (
         <div className="upload-meta" aria-live="polite">
-          {draft.originalImageSize && <span>{t.upload.originalSize}: {formatFileSize(draft.originalImageSize)}</span>}
-          {draft.imageSize && <span>{t.upload.uploadedSize}: {formatFileSize(draft.imageSize)}</span>}
-          {busy && <span>{uploadState.stage === "compressing" ? t.upload.compressing : t.upload.uploading}{typeof uploadState.progress === "number" ? ` ${Math.round(uploadState.progress)}%` : ""}</span>}
+          {(draft.originalImageSize || uploadState.originalSize) && <span>{t.upload.originalSize}: {formatFileSize(draft.originalImageSize ?? uploadState.originalSize ?? 0)}</span>}
+          {(draft.imageSize || uploadState.processedSize) && <span>{t.upload.uploadedSize}: {formatFileSize(draft.imageSize ?? uploadState.processedSize ?? 0)}</span>}
+          {draft.imageWidth && draft.imageHeight && <span>{t.upload.dimensions}: {draft.imageWidth} × {draft.imageHeight}</span>}
+          {busy && <span>{uploadStageLabel(uploadState.stage, t)}{typeof uploadState.progress === "number" ? ` ${Math.round(uploadState.progress)}%` : ""}</span>}
         </div>
       )}
       <BottomAction><button className="button primary large" disabled={!draft.imageUrl || busy} onClick={onNext}>{busy ? <Loader2 className="spin" size={20} /> : <ChevronRight size={20} />} {t.common.continue}</button></BottomAction>
     </section>
   );
+}
+
+function uploadStageLabel(stage: UploadState["stage"], t: Dictionary): string {
+  if (stage === "preparing") return t.upload.preparing;
+  if (stage === "converting") return t.upload.converting;
+  if (stage === "optimizing") return t.upload.optimizing;
+  if (stage === "uploading") return t.upload.uploading;
+  return t.upload.preparing;
 }
 
 function LocationScreen({ draft, busy, t, onRequestLocation, onLocationChange, onNext }: {
@@ -707,9 +766,14 @@ function localizedError(error: unknown, t: Dictionary, fallback: string) {
 }
 
 function uploadFallbackMessage(error: unknown, t: Dictionary): string {
-  if (error instanceof Error && error.message === "IMAGE_COMPRESSION_FAILED") return t.errors.compressionFailed;
+  if (error instanceof Error && error.message === "IMAGE_PROCESSING_FAILED") return t.errors.compressionFailed;
   if (error instanceof Error && error.message === "UPLOAD_TOO_LARGE") return t.errors.oversizedImage;
+  if (error instanceof Error && error.message === "SOURCE_IMAGE_TOO_LARGE") return t.errors.oversizedImage;
   if (error instanceof Error && error.message === "UPLOAD_TYPE_INVALID") return t.errors.invalidImage;
+  if (error instanceof Error && error.message === "IMAGE_CORRUPT") return t.errors.corruptImage;
+  if (error instanceof Error && error.message === "HEIC_CONVERSION_FAILED") return t.errors.heicConversionFailed;
+  if (error instanceof Error && error.message === "TIFF_CONVERSION_FAILED") return t.errors.tiffConversionFailed;
+  if (error instanceof TypeError) return t.errors.networkInterrupted;
   return t.errors.uploadFailed;
 }
 
@@ -723,8 +787,14 @@ function errorMessageByCode(code: string, t: Dictionary): string | null {
     TELEGRAM_SIGNATURE_INVALID: t.errors.authFailed,
     TELEGRAM_SESSION_EXPIRED: t.errors.authFailed,
     UPLOAD_TYPE_INVALID: t.errors.invalidImage,
+    SOURCE_IMAGE_TOO_LARGE: t.errors.oversizedImage,
     UPLOAD_TOO_LARGE: t.errors.oversizedImage,
     IMAGE_COMPRESSION_FAILED: t.errors.compressionFailed,
+    IMAGE_PROCESSING_FAILED: t.errors.compressionFailed,
+    IMAGE_CORRUPT: t.errors.corruptImage,
+    IMAGE_TOO_MANY_PIXELS: t.errors.oversizedImage,
+    HEIC_CONVERSION_FAILED: t.errors.heicConversionFailed,
+    TIFF_CONVERSION_FAILED: t.errors.tiffConversionFailed,
     BLOB_TOKEN_FAILED: t.errors.blobTokenFailed,
     UPLOAD_CLIENT_PAYLOAD_INVALID: t.errors.blobTokenFailed,
     UPLOAD_PATH_INVALID: t.errors.blobTokenFailed,

@@ -13,7 +13,7 @@ const uploadPathSchema = z.string().regex(/^reports\/[0-9a-f-]{36}\/[0-9a-f-]{36
 
 export function assertSupportedImageMimeType(contentType: string): asserts contentType is SupportedImageMimeType {
   if (!supportedMimeSet.has(contentType)) {
-    throw new HttpError(400, "UPLOAD_TYPE_INVALID", "Faqat JPEG, PNG yoki WebP rasm yuboring");
+    throw new HttpError(400, "UPLOAD_TYPE_INVALID", "Upload uchun rasm JPG, PNG yoki WebP formatiga moslashtirilishi kerak");
   }
 }
 

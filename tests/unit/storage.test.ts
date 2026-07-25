@@ -45,7 +45,7 @@ describe("Vercel Blob direct uploads", () => {
     );
 
     expect(options.allowedContentTypes).toEqual(["image/jpeg", "image/png", "image/webp"]);
-    expect(options.maximumSizeInBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+    expect(options.maximumSizeInBytes).toBe(10 * 1024 * 1024);
     expect(options.addRandomSuffix).toBe(true);
     expect(options.tokenPayload).toBe(JSON.stringify({ contentType: "image/jpeg" }));
   });
@@ -55,7 +55,7 @@ describe("Vercel Blob direct uploads", () => {
 
     expect(captureUploadError(() => buildClientUploadTokenOptions(
       "reports/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg",
-      "image/gif"
+      "image/heic"
     ))).toMatchObject({ statusCode: 400, code: "UPLOAD_TYPE_INVALID" });
     expect(captureUploadError(() => buildClientUploadTokenOptions("../report.jpg", "image/jpeg"))).toMatchObject({
       statusCode: 400,
@@ -70,7 +70,7 @@ describe("Vercel Blob direct uploads", () => {
       url: "https://blob.vercel-storage.com/report.jpg",
       pathname: "reports/user/report.jpg",
       contentType: "image/jpeg",
-      size: 4 * 1024 * 1024
+      size: 11 * 1024 * 1024
     }))).toMatchObject({ statusCode: 413, code: "UPLOAD_TOO_LARGE" });
   });
 
@@ -103,7 +103,8 @@ describe("Vercel Blob direct uploads", () => {
     expect(uploadMock).toHaveBeenCalledWith(expect.stringMatching(/^reports\/.+\.jpg$/), file, expect.objectContaining({
       access: "public",
       handleUploadUrl: "/api/uploads",
-      headers: { authorization: "Bearer session-token" }
+      headers: { authorization: "Bearer session-token" },
+      clientPayload: JSON.stringify({ contentType: "image/jpeg", size: file.size })
     }));
   });
 
@@ -137,12 +138,80 @@ function captureUploadError(action: () => unknown): unknown {
 }
 
 describe("browser image preparation", () => {
-  it("validates supported MIME types and calculates resized dimensions", async () => {
-    const { isSupportedUploadType, scaledDimensions } = await import("../../features/reporting/image-upload");
+  it("validates practical source formats by MIME type and extension", async () => {
+    const { isSupportedUploadType, validateSourceImage } = await import("../../features/reporting/image-upload");
+    const supported = [
+      ["image/jpeg", "photo.jpg"],
+      ["image/jpg", "photo.jpg"],
+      ["image/png", "screenshot.png"],
+      ["image/webp", "chat.webp"],
+      ["image/heic", "iphone.heic"],
+      ["image/heif", "iphone.heif"],
+      ["image/avif", "export.avif"],
+      ["image/gif", "clip.gif"],
+      ["image/bmp", "scan.bmp"],
+      ["image/tiff", "scan.tif"],
+      ["image/x-tiff", "scan.tiff"],
+      ["", "fallback.heic"]
+    ] as const;
 
-    expect(isSupportedUploadType("image/jpeg")).toBe(true);
-    expect(isSupportedUploadType("image/gif")).toBe(false);
-    expect(scaledDimensions(4032, 3024)).toEqual({ width: 1920, height: 1440 });
+    for (const [type, name] of supported) {
+      expect(isSupportedUploadType(type, name), `${type} ${name}`).toBe(true);
+      expect(validateSourceImage({ type, name, size: 10 * 1024 * 1024 }).ok).toBe(true);
+    }
+
+    expect(isSupportedUploadType("image/svg+xml", "unsafe.svg")).toBe(false);
+    expect(validateSourceImage({ type: "application/pdf", name: "file.pdf", size: 1000 })).toEqual({ ok: false, code: "UPLOAD_TYPE_INVALID" });
+  });
+
+  it("accepts source images up to 20 MB and rejects larger files", async () => {
+    const { validateSourceImage } = await import("../../features/reporting/image-upload");
+
+    expect(validateSourceImage({ type: "image/jpeg", name: "exact-10mb.jpg", size: 10 * 1024 * 1024 }).ok).toBe(true);
+    expect(validateSourceImage({ type: "image/jpeg", name: "under-20mb.jpg", size: 20 * 1024 * 1024 }).ok).toBe(true);
+    expect(validateSourceImage({ type: "image/jpeg", name: "over-20mb.jpg", size: 20 * 1024 * 1024 + 1 })).toEqual({ ok: false, code: "SOURCE_IMAGE_TOO_LARGE" });
+  });
+
+  it("calculates no-crop resized dimensions with a larger AI-safe maximum", async () => {
+    const { scaledDimensions } = await import("../../features/reporting/image-upload");
+
+    expect(scaledDimensions(4032, 3024)).toEqual({ width: 3072, height: 2304 });
     expect(scaledDimensions(800, 600)).toEqual({ width: 800, height: 600 });
+    expect(scaledDimensions(1200, 3000)).toEqual({ width: 1200, height: 3000 });
+  });
+
+  it("reports corrupt images without falling back to a fake upload", async () => {
+    vi.stubGlobal("createImageBitmap", vi.fn().mockRejectedValue(new Error("decode failed")));
+    const { compressImageForUpload } = await import("../../features/reporting/image-upload");
+    const file = new File([Buffer.from("not an image")], "broken.jpg", { type: "image/jpeg" });
+
+    await expect(compressImageForUpload(file)).rejects.toThrow("IMAGE_CORRUPT");
+  });
+});
+
+describe("upload visual regression guards", () => {
+  it("keeps Mahalla Fix primary green independent from Telegram blue theme buttons", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const css = await readFile("app/globals.css", "utf8");
+
+    expect(css).toContain("--brand-primary: #0b7a46");
+    expect(css).toContain("--primary: var(--brand-primary)");
+    expect(css).not.toMatch(/--primary:\s*var\(--tg-theme-button-color/);
+  });
+
+  it("shows selected upload images completely instead of cropping previews", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const css = await readFile("app/globals.css", "utf8");
+
+    expect(css).toMatch(/\.image-preview-frame img\s*\{[^}]*object-fit:\s*contain/s);
+    expect(css).not.toMatch(/\.preview-block img[^}]*object-fit:\s*cover/s);
+  });
+
+  it("exposes a broad but safe file picker accept list", async () => {
+    const { uploadAcceptAttribute } = await import("../../lib/storage/upload-rules");
+
+    expect(uploadAcceptAttribute).toContain("image/heic");
+    expect(uploadAcceptAttribute).toContain(".tiff");
+    expect(uploadAcceptAttribute).not.toContain("image/svg+xml");
   });
 });
