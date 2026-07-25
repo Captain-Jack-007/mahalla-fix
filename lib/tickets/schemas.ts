@@ -5,6 +5,8 @@ export const createTicketSchema = z.object({
   idempotencyKey: z.string().min(12).max(128),
   imageUrl: z.string().min(1),
   storageKey: z.string().min(1),
+  imageMimeType: z.enum(["image/jpeg", "image/png", "image/webp"]).nullable().optional(),
+  imageSize: z.number().int().positive().max(10 * 1024 * 1024).nullable().optional(),
   latitude: z.number().gte(-90).lte(90),
   longitude: z.number().gte(-180).lte(180),
   address: z.string().max(300).nullable().optional(),

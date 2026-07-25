@@ -55,7 +55,11 @@ export const ru: TranslationDictionary = {
     chooser: "Выбрать из камеры или галереи",
     helper: "JPEG, PNG или WebP. До 10 МБ.",
     replace: "Заменить фото",
-    previewAlt: "Выбранное фото проблемы"
+    previewAlt: "Выбранное фото проблемы",
+    originalSize: "Исходный размер",
+    uploadedSize: "Размер загрузки",
+    compressing: "Сжимаем фото",
+    uploading: "Загружаем фото"
   },
   location: {
     title: "Подтвердите местоположение",
@@ -158,6 +162,8 @@ export const ru: TranslationDictionary = {
     telegramContextMissing: "Контекст Telegram Mini App не найден. Откройте приложение через кнопку в Telegram-боте.",
     invalidImage: "Выберите фото в формате JPEG, PNG или WebP.",
     oversizedImage: "Размер фото не должен превышать 10 МБ.",
+    compressionFailed: "Не удалось сжать фото. Выберите другое изображение или попробуйте снова.",
+    blobTokenFailed: "Не удалось получить разрешение на загрузку. Обновите сессию и попробуйте снова.",
     authNotReady: "Сессия Telegram еще не готова.",
     uploadFailed: "Не удалось загрузить фото.",
     geolocationUnsupported: "Браузер не поддерживает геолокацию. Выберите точку на карте вручную.",

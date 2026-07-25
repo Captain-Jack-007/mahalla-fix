@@ -36,6 +36,7 @@ import { waitForTelegramInitData } from "@/features/telegram/webapp";
 import { formatLocalizedDate, formatLocalizedDateTime, type Locale } from "@/lib/i18n/config";
 import { useI18n, type Dictionary } from "@/lib/i18n/provider";
 import { apiRequest } from "./api-client";
+import { compressImageForUpload, formatFileSize, isSupportedUploadType, uploadReportImage } from "./image-upload";
 
 const LeafletMap = dynamic(() => import("@/components/LeafletMap").then((module) => module.LeafletMap), {
   ssr: false,
@@ -48,6 +49,9 @@ type Draft = {
   imageUrl: string | null;
   storageKey: string | null;
   localPreviewUrl: string | null;
+  imageMimeType: string | null;
+  imageSize: number | null;
+  originalImageSize: number | null;
   location: { lat: number; lng: number } | null;
   address: string | null;
   analysis: IncidentAnalysis | null;
@@ -61,6 +65,8 @@ type TicketDto = {
   id: string;
   publicTicketId: string;
   imageUrl: string;
+  imageMimeType?: string | null;
+  imageSize?: number | null;
   latitude: number;
   longitude: number;
   address: string | null;
@@ -93,6 +99,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
   const [selectedTicket, setSelectedTicket] = useState<TicketDto | null>(null);
   const [createdTicket, setCreatedTicket] = useState<TicketDto | null>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadState, setUploadState] = useState<{ stage: "idle" | "compressing" | "uploading"; progress: number | null }>({ stage: "idle", progress: null });
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -143,21 +150,39 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 
   async function uploadImage(file: File) {
     setError(null);
-    if (!supportedImageTypes.includes(file.type)) return setError(t.errors.invalidImage);
+    setDraft((current) => ({ ...current, originalImageSize: file.size }));
+    if (!isSupportedUploadType(file.type)) return setError(t.errors.invalidImage);
     if (file.size > maxUploadBytes) return setError(t.errors.oversizedImage);
     if (auth.status !== "ready") return setError(t.errors.authNotReady);
     setBusy(true);
     const preview = URL.createObjectURL(file);
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const uploaded = await apiRequest<{ imageUrl: string; storageKey: string }>("/api/uploads", { method: "POST", token: auth.token, body: form });
-      setDraft((current) => ({ ...current, imageUrl: uploaded.imageUrl, storageKey: uploaded.storageKey, localPreviewUrl: preview, analysis: null, description: "", lowConfidenceConfirmed: false }));
+      setUploadState({ stage: "compressing", progress: null });
+      const compressed = await compressImageForUpload(file);
+      setUploadState({ stage: "uploading", progress: 0 });
+      const uploaded = await uploadReportImage({
+        file: compressed.file,
+        token: auth.token,
+        onProgress: (progress) => setUploadState({ stage: "uploading", progress })
+      });
+      setDraft((current) => ({
+        ...current,
+        imageUrl: uploaded.imageUrl,
+        storageKey: uploaded.storageKey,
+        localPreviewUrl: preview,
+        imageMimeType: uploaded.mimeType,
+        imageSize: uploaded.size,
+        originalImageSize: compressed.originalSize,
+        analysis: null,
+        description: "",
+        lowConfidenceConfirmed: false
+      }));
     } catch (caught) {
       URL.revokeObjectURL(preview);
-      setError(localizedError(caught, t, t.errors.uploadFailed));
+      setError(localizedError(caught, t, uploadFallbackMessage(caught, t)));
     } finally {
       setBusy(false);
+      setUploadState({ stage: "idle", progress: null });
     }
   }
 
@@ -211,6 +236,8 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
           idempotencyKey: draft.idempotencyKey,
           imageUrl: draft.imageUrl,
           storageKey: draft.storageKey,
+          imageMimeType: draft.imageMimeType,
+          imageSize: draft.imageSize,
           latitude: draft.location.lat,
           longitude: draft.location.lng,
           address: draft.address,
@@ -271,7 +298,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
       <AppHeader locale={locale} setLocale={setLocale} showBack={step !== "home"} onBack={() => { setError(null); setStep(step === "detail" ? "reports" : "home"); }} t={t} />
       {error && <InlineAlert message={error} onClose={() => setError(null)} t={t} />}
       {step === "home" && <HomeScreen openCount={openCount} tickets={tickets.slice(0, 3)} locale={locale} t={t} onStart={() => setStep("upload")} onReports={() => setStep("reports")} onTicket={(id) => void openTicket(id)} />}
-      {step === "upload" && <UploadScreen draft={draft} busy={busy} t={t} onFile={uploadImage} onNext={() => setStep("location")} onReplace={() => setDraft((current) => ({ ...current, imageUrl: null, storageKey: null, localPreviewUrl: null }))} />}
+      {step === "upload" && <UploadScreen draft={draft} busy={busy} uploadState={uploadState} t={t} onFile={uploadImage} onNext={() => setStep("location")} onReplace={() => setDraft((current) => ({ ...current, imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null }))} />}
       {step === "location" && <LocationScreen draft={draft} busy={busy} t={t} onRequestLocation={requestLocation} onLocationChange={(location) => setDraft((current) => ({ ...current, location }))} onNext={analyzeDraft} />}
       {step === "analyzing" && <AnalyzingScreen t={t} />}
       {step === "review" && <ReviewScreen draft={draft} busy={busy} t={t} onDraft={setDraft} onBackLocation={() => setStep("location")} onSubmit={submitTicket} />}
@@ -283,7 +310,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 }
 
 function emptyDraft(): Draft {
-  return { imageUrl: null, storageKey: null, localPreviewUrl: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
+  return { imageUrl: null, storageKey: null, localPreviewUrl: null, imageMimeType: null, imageSize: null, originalImageSize: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
 }
 
 function createDevelopmentMockAuthBody(outsideTelegram: boolean): { devMock: true } | null {
@@ -400,9 +427,10 @@ function HomeScreen({ openCount, tickets, locale, t, onStart, onReports, onTicke
   );
 }
 
-function UploadScreen({ draft, busy, t, onFile, onNext, onReplace }: {
+function UploadScreen({ draft, busy, uploadState, t, onFile, onNext, onReplace }: {
   draft: Draft;
   busy: boolean;
+  uploadState: { stage: "idle" | "compressing" | "uploading"; progress: number | null };
   t: Dictionary;
   onFile: (file: File) => void;
   onNext: () => void;
@@ -422,8 +450,15 @@ function UploadScreen({ draft, busy, t, onFile, onNext, onReplace }: {
           <span className="upload-icon"><Camera size={30} /></span>
           <span>{t.upload.chooser}</span>
           <small>{t.upload.helper}</small>
-          <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); }} />
+          <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; if (file) void onFile(file); event.currentTarget.value = ""; }} />
         </label>
+      )}
+      {(draft.originalImageSize || draft.imageSize || busy) && (
+        <div className="upload-meta" aria-live="polite">
+          {draft.originalImageSize && <span>{t.upload.originalSize}: {formatFileSize(draft.originalImageSize)}</span>}
+          {draft.imageSize && <span>{t.upload.uploadedSize}: {formatFileSize(draft.imageSize)}</span>}
+          {busy && <span>{uploadState.stage === "compressing" ? t.upload.compressing : t.upload.uploading}{typeof uploadState.progress === "number" ? ` ${Math.round(uploadState.progress)}%` : ""}</span>}
+        </div>
       )}
       <BottomAction><button className="button primary large" disabled={!draft.imageUrl || busy} onClick={onNext}>{busy ? <Loader2 className="spin" size={20} /> : <ChevronRight size={20} />} {t.common.continue}</button></BottomAction>
     </section>
@@ -663,9 +698,19 @@ function BottomAction({ children }: { children: React.ReactNode }) {
 
 function localizedError(error: unknown, t: Dictionary, fallback: string) {
   const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : null;
+  const messageCode = error instanceof Error ? error.message : null;
+  const mappedFromMessage = messageCode ? errorMessageByCode(messageCode, t) : null;
+  if (mappedFromMessage) return mappedFromMessage;
   const mapped = code ? errorMessageByCode(code, t) : null;
   if (mapped) return mapped;
   return fallback || t.errors.requestFailed;
+}
+
+function uploadFallbackMessage(error: unknown, t: Dictionary): string {
+  if (error instanceof Error && error.message === "IMAGE_COMPRESSION_FAILED") return t.errors.compressionFailed;
+  if (error instanceof Error && error.message === "UPLOAD_TOO_LARGE") return t.errors.oversizedImage;
+  if (error instanceof Error && error.message === "UPLOAD_TYPE_INVALID") return t.errors.invalidImage;
+  return t.errors.uploadFailed;
 }
 
 function errorMessageByCode(code: string, t: Dictionary): string | null {
@@ -679,6 +724,10 @@ function errorMessageByCode(code: string, t: Dictionary): string | null {
     TELEGRAM_SESSION_EXPIRED: t.errors.authFailed,
     UPLOAD_TYPE_INVALID: t.errors.invalidImage,
     UPLOAD_TOO_LARGE: t.errors.oversizedImage,
+    IMAGE_COMPRESSION_FAILED: t.errors.compressionFailed,
+    BLOB_TOKEN_FAILED: t.errors.blobTokenFailed,
+    UPLOAD_CLIENT_PAYLOAD_INVALID: t.errors.blobTokenFailed,
+    UPLOAD_PATH_INVALID: t.errors.blobTokenFailed,
     STORAGE_NOT_CONFIGURED: t.errors.uploadFailed,
     AI_TIMEOUT: t.errors.aiFailed,
     AI_INVALID_RESPONSE: t.errors.aiFailed,

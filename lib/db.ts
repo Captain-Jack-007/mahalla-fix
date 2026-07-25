@@ -29,6 +29,8 @@ export type TicketDocument = {
   userId: ObjectId;
   imageUrl: string;
   storageKey: string;
+  imageMimeType?: string | null;
+  imageSize?: number | null;
   resolutionImageUrl: string | null;
   latitude: number;
   longitude: number;

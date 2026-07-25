@@ -1,48 +1,66 @@
-import { put } from "@vercel/blob";
+import { z } from "zod";
 import { env } from "@/lib/env";
 import { HttpError } from "@/lib/http";
+import {
+  compressedUploadMaxBytes,
+  supportedImageMimeTypes,
+  type BlobUploadMetadata,
+  type SupportedImageMimeType
+} from "./upload-rules";
 
-const supportedMimeTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
-const extensionByMime = new Map([
-  ["image/jpeg", "jpg"],
-  ["image/png", "png"],
-  ["image/webp", "webp"]
-]);
+const supportedMimeSet = new Set<string>(supportedImageMimeTypes);
+const uploadPathSchema = z.string().regex(/^reports\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp)$/i);
 
-export async function uploadImageToStorage(file: File, userId: string) {
-  if (!supportedMimeTypes.has(file.type)) {
+export function assertSupportedImageMimeType(contentType: string): asserts contentType is SupportedImageMimeType {
+  if (!supportedMimeSet.has(contentType)) {
     throw new HttpError(400, "UPLOAD_TYPE_INVALID", "Faqat JPEG, PNG yoki WebP rasm yuboring");
   }
-  if (file.size > env.MAX_UPLOAD_BYTES) {
-    throw new HttpError(413, "UPLOAD_TOO_LARGE", "Rasm hajmi 10 MB dan oshmasligi kerak");
+}
+
+export function assertSafeUploadPath(pathname: string) {
+  if (!uploadPathSchema.safeParse(pathname).success) {
+    throw new HttpError(400, "UPLOAD_PATH_INVALID", "Upload manzili noto'g'ri");
   }
+}
 
-  const ext = extensionByMime.get(file.type);
-  if (!ext) throw new HttpError(400, "UPLOAD_TYPE_INVALID", "Rasm fayl turi noto'g'ri");
-  const pathname = `reports/${userId}/${crypto.randomUUID()}.${ext}`;
-
-  if (!env.BLOB_READ_WRITE_TOKEN) {
-    if (env.NODE_ENV !== "production") {
-      const buffer = Buffer.from(await file.arrayBuffer());
-      return {
-        imageUrl: `data:${file.type};base64,${buffer.toString("base64")}`,
-        storageKey: `dev-data-url/${pathname}`,
-        mimeType: file.type,
-        size: file.size
-      };
-    }
-  }
-
-  const blob = await put(pathname, file, {
-    access: "public",
-    addRandomSuffix: true,
-    ...(env.BLOB_READ_WRITE_TOKEN ? { token: env.BLOB_READ_WRITE_TOKEN } : {})
-  });
-
+export function buildClientUploadTokenOptions(pathname: string, contentType: string) {
+  assertSafeUploadPath(pathname);
+  assertSupportedImageMimeType(contentType);
   return {
-    imageUrl: blob.url,
-    storageKey: blob.pathname,
-    mimeType: file.type,
-    size: file.size
+    allowedContentTypes: [...supportedImageMimeTypes],
+    maximumSizeInBytes: Math.min(env.MAX_UPLOAD_BYTES, compressedUploadMaxBytes),
+    validUntil: Date.now() + 5 * 60 * 1000,
+    addRandomSuffix: true,
+    tokenPayload: JSON.stringify({ contentType })
   };
+}
+
+export function mapBlobUploadResult(input: {
+  url: string;
+  pathname: string;
+  contentType: string;
+  size: number;
+}): BlobUploadMetadata {
+  assertSupportedImageMimeType(input.contentType);
+  if (input.size > Math.min(env.MAX_UPLOAD_BYTES, compressedUploadMaxBytes)) {
+    throw new HttpError(413, "UPLOAD_TOO_LARGE", "Rasm hajmi belgilangan limitdan oshdi");
+  }
+  return {
+    imageUrl: input.url,
+    storageKey: input.pathname,
+    mimeType: input.contentType,
+    size: input.size
+  };
+}
+
+export function parseClientUploadPayload(payload: string | null): { contentType: SupportedImageMimeType; size?: number | undefined } {
+  try {
+    const parsed = z.object({
+      contentType: z.enum(supportedImageMimeTypes),
+      size: z.number().int().positive().max(Math.min(env.MAX_UPLOAD_BYTES, compressedUploadMaxBytes)).optional()
+    }).parse(payload ? JSON.parse(payload) : {});
+    return parsed;
+  } catch {
+    throw new HttpError(400, "UPLOAD_CLIENT_PAYLOAD_INVALID", "Upload ma'lumoti noto'g'ri");
+  }
 }

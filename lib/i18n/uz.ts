@@ -53,7 +53,11 @@ export const uz = {
     chooser: "Kamera yoki galereyadan tanlash",
     helper: "JPEG, PNG yoki WebP. 10 MB gacha.",
     replace: "Rasmni almashtirish",
-    previewAlt: "Tanlangan muammo rasmi"
+    previewAlt: "Tanlangan muammo rasmi",
+    originalSize: "Asl hajm",
+    uploadedSize: "Yuklangan hajm",
+    compressing: "Rasm siqilmoqda",
+    uploading: "Rasm yuklanmoqda"
   },
   location: {
     title: "Joylashuvni tasdiqlang",
@@ -156,6 +160,8 @@ export const uz = {
     telegramContextMissing: "Telegram Mini App konteksti topilmadi. Ilovani Telegram botdagi tugma orqali oching.",
     invalidImage: "Faqat JPEG, PNG yoki WebP rasm tanlang.",
     oversizedImage: "Rasm hajmi 10 MB dan oshmasligi kerak.",
+    compressionFailed: "Rasmni siqib bo'lmadi. Boshqa rasm tanlang yoki qayta urinib ko'ring.",
+    blobTokenFailed: "Upload ruxsatini olib bo'lmadi. Sessiyani yangilab qayta urinib ko'ring.",
     authNotReady: "Telegram sessiyasi tayyor emas.",
     uploadFailed: "Rasm yuklanmadi.",
     geolocationUnsupported: "Brauzer geolokatsiyani qo'llab-quvvatlamaydi. Xaritadan qo'lda tanlang.",
