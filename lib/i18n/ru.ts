@@ -154,6 +154,8 @@ export const ru: TranslationDictionary = {
   errors: {
     authFailed: "Не удалось подтвердить сессию Telegram",
     authTitle: "Сессия не подтверждена",
+    authChecking: "Проверяем сессию Telegram Mini App.",
+    telegramContextMissing: "Контекст Telegram Mini App не найден. Откройте приложение через кнопку в Telegram-боте.",
     invalidImage: "Выберите фото в формате JPEG, PNG или WebP.",
     oversizedImage: "Размер фото не должен превышать 10 МБ.",
     authNotReady: "Сессия Telegram еще не готова.",

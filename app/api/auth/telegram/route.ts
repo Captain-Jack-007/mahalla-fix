@@ -32,7 +32,7 @@ export async function POST(request: Request) {
       };
     } else {
       if (!env.TELEGRAM_BOT_TOKEN) throw logAndCreateAuthError("telegram_validation_started", 503, "BOT_NOT_CONFIGURED", "Telegram bot token sozlanmagan");
-      if (!body.initData) throw logAndCreateAuthError("auth_payload_parsed", 400, "INVALID_REQUEST", "initData yuborilishi kerak");
+      if (!body.initData) throw logAndCreateAuthError("auth_payload_parsed", 400, "TELEGRAM_INIT_DATA_MISSING", "Telegram initData yuborilishi kerak");
       telegramUser = validateTelegramData(body.initData);
     }
     logAuthStage("mongodb_user_upsert_started");

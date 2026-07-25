@@ -9,6 +9,7 @@ export type UserDocument = {
   lastName: string | null;
   username: string | null;
   languageCode: string | null;
+  languagePreference?: "uz" | "ru" | null;
   createdAt: Date;
   updatedAt: Date;
 };

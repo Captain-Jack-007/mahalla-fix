@@ -32,7 +32,7 @@ import {
   type TicketStatus
 } from "@/lib/tickets/categories";
 import type { IncidentAnalysis } from "@/lib/ai/schemas";
-import { initializeTelegramApp, getTelegramWebApp } from "@/features/telegram/webapp";
+import { waitForTelegramInitData } from "@/features/telegram/webapp";
 import { formatLocalizedDate, formatLocalizedDateTime, type Locale } from "@/lib/i18n/config";
 import { useI18n, type Dictionary } from "@/lib/i18n/provider";
 import { apiRequest } from "./api-client";
@@ -96,14 +96,34 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    initializeTelegramApp();
-    const initData = getTelegramWebApp()?.initData;
-    apiRequest<{ token: string }>("/api/auth/telegram", {
-      method: "POST",
-      body: JSON.stringify({ initData, devMock: !initData })
-    })
-      .then((response) => setAuth({ status: "ready", token: response.token }))
-      .catch(() => setAuth({ status: "error", message: "" }));
+    let cancelled = false;
+
+    async function authenticateTelegramSession() {
+      try {
+        const initDataResult = await waitForTelegramInitData();
+        const body = initDataResult.status === "ready"
+          ? { initData: initDataResult.initData }
+          : createDevelopmentMockAuthBody(initDataResult.outsideTelegram);
+
+        if (!body) {
+          if (!cancelled) setAuth({ status: "error", message: t.errors.telegramContextMissing });
+          return;
+        }
+
+        const response = await apiRequest<{ token: string }>("/api/auth/telegram", {
+          method: "POST",
+          body: JSON.stringify(body)
+        });
+        if (!cancelled) setAuth({ status: "ready", token: response.token });
+      } catch (caught) {
+        if (!cancelled) setAuth({ status: "error", message: localizedError(caught, t, t.errors.authFailed) });
+      }
+    }
+
+    void authenticateTelegramSession();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -230,7 +250,7 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
   const openCount = tickets.filter((ticket) => !["resolved", "rejected"].includes(ticket.status)).length;
 
   if (auth.status === "loading") {
-    return <Shell><CenteredState icon={<Loader2 className="spin" />} title={t.errors.authFailed} /></Shell>;
+    return <Shell><CenteredState icon={<Loader2 className="spin" />} title={t.common.loading} text={t.errors.authChecking} /></Shell>;
   }
 
   if (auth.status === "error") {
@@ -264,6 +284,11 @@ export function ReportApp({ initialView, initialTicketId }: { initialView: Step;
 
 function emptyDraft(): Draft {
   return { imageUrl: null, storageKey: null, localPreviewUrl: null, location: null, address: null, analysis: null, category: "other", severity: "medium", description: "", idempotencyKey: crypto.randomUUID(), lowConfidenceConfirmed: false };
+}
+
+function createDevelopmentMockAuthBody(outsideTelegram: boolean): { devMock: true } | null {
+  if (process.env.NODE_ENV === "production" || !outsideTelegram) return null;
+  return { devMock: true };
 }
 
 function useDraftState() {
@@ -648,6 +673,10 @@ function errorMessageByCode(code: string, t: Dictionary): string | null {
     AUTH_REQUIRED: t.errors.authFailed,
     AUTH_INVALID: t.errors.authFailed,
     DEV_AUTH_DISABLED: t.errors.authFailed,
+    TELEGRAM_INIT_DATA_MISSING: t.errors.telegramContextMissing,
+    INVALID_TELEGRAM_DATA: t.errors.authFailed,
+    TELEGRAM_SIGNATURE_INVALID: t.errors.authFailed,
+    TELEGRAM_SESSION_EXPIRED: t.errors.authFailed,
     UPLOAD_TYPE_INVALID: t.errors.invalidImage,
     UPLOAD_TOO_LARGE: t.errors.oversizedImage,
     STORAGE_NOT_CONFIGURED: t.errors.uploadFailed,

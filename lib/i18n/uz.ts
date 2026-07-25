@@ -152,6 +152,8 @@ export const uz = {
   errors: {
     authFailed: "Telegram sessiyasi tasdiqlanmadi",
     authTitle: "Sessiya tasdiqlanmadi",
+    authChecking: "Telegram Mini App sessiyasi tekshirilmoqda.",
+    telegramContextMissing: "Telegram Mini App konteksti topilmadi. Ilovani Telegram botdagi tugma orqali oching.",
     invalidImage: "Faqat JPEG, PNG yoki WebP rasm tanlang.",
     oversizedImage: "Rasm hajmi 10 MB dan oshmasligi kerak.",
     authNotReady: "Telegram sessiyasi tayyor emas.",

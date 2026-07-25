@@ -9,30 +9,51 @@ import {
 import { allowedStatusTransitions } from "@/lib/tickets/status-machine";
 import { env } from "@/lib/env";
 import { callTelegram, escapeHtml } from "./bot-api";
+import {
+  buildHelpMessage,
+  buildLanguageSelectMessage,
+  buildReportsMessage,
+  buildWelcomeMessage,
+  type BotLocale
+} from "./onboarding";
 
-export async function sendStartMessage(chatId: number) {
+export async function sendStartMessage(chatId: number, input: { firstName: string; locale: BotLocale }) {
+  const message = buildWelcomeMessage(input);
   return callTelegram("sendMessage", {
     chat_id: chatId,
-    text: [
-      "Assalomu alaykum!",
-      "",
-      "Mahalla Fix orqali yo'l, yoritish, suv, gaz va boshqa kommunal muammolarni rasm va lokatsiya bilan yuborishingiz mumkin.",
-      "",
-      "Rasmga oling. Joylashuvni tasdiqlang. Qolganini Mahalla Fix bajaradi."
-    ].join("\n"),
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: "Mahalla Fix'ni ochish", web_app: { url: env.NEXT_PUBLIC_APP_URL } }],
-        [{ text: "Mening murojaatlarim", web_app: { url: `${env.NEXT_PUBLIC_APP_URL}/reports` } }]
-      ]
-    }
+    text: message.text,
+    parse_mode: "HTML",
+    reply_markup: message.reply_markup
   });
 }
 
-export async function sendHelpMessage(chatId: number) {
+export async function sendHelpMessage(chatId: number, locale: BotLocale) {
+  const message = buildHelpMessage({ locale });
   return callTelegram("sendMessage", {
     chat_id: chatId,
-    text: "Mini App'ni oching, rasm yuklang, lokatsiyani tasdiqlang va AI tayyorlagan murojaatni yuboring."
+    text: message.text,
+    parse_mode: "HTML",
+    reply_markup: message.reply_markup
+  });
+}
+
+export async function sendReportsMessage(chatId: number, locale: BotLocale) {
+  const message = buildReportsMessage({ locale });
+  return callTelegram("sendMessage", {
+    chat_id: chatId,
+    text: message.text,
+    parse_mode: "HTML",
+    reply_markup: message.reply_markup
+  });
+}
+
+export async function sendLanguageSelectMessage(chatId: number, locale: BotLocale) {
+  const message = buildLanguageSelectMessage(locale);
+  return callTelegram("sendMessage", {
+    chat_id: chatId,
+    text: message.text,
+    parse_mode: "HTML",
+    reply_markup: message.reply_markup
   });
 }
 
