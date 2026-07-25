@@ -45,7 +45,26 @@ export type TicketDocument = {
   duplicateOfTicketId: ObjectId | null;
   confirmationCount: number;
   adminMessageId: number | null;
+  adminGroupChatId?: string | null;
+  adminGroupMessageId?: number | null;
   adminDeliveryError: string | null;
+  moderationStatus?: "pending_review" | "approved" | "rejected";
+  workStatus?: "new" | "accepted" | "assigned" | "in_progress" | "resolved";
+  publicationStatus?: "not_published" | "publishing" | "published" | "failed" | null;
+  publicationAttempts?: number;
+  lastPublicationAttemptAt?: Date | null;
+  approvedBy?: string | null;
+  approvedAt?: Date | null;
+  approvalSource?: "callback" | "reply_text" | null;
+  approvedChannelChatId?: string | null;
+  approvedChannelMessageId?: number | null;
+  approvedChannelMessageType?: "photo" | "text" | null;
+  publicationErrorCode?: string | null;
+  publicationErrorDescription?: string | null;
+  originalReportSnapshot?: Record<string, unknown> | null;
+  correctedReportSnapshot?: Record<string, unknown> | null;
+  acceptanceNotificationSentAt?: Date | null;
+  acceptanceNotificationError?: string | null;
   createdAt: Date;
   updatedAt: Date;
   resolvedAt: Date | null;
@@ -150,6 +169,8 @@ async function createIndexes() {
     collections.tickets.createIndex({ userId: 1, createdAt: -1 }),
     collections.tickets.createIndex({ status: 1, createdAt: -1 }),
     collections.tickets.createIndex({ idempotencyKey: 1 }),
+    collections.tickets.createIndex({ adminGroupChatId: 1, adminGroupMessageId: 1 }, { sparse: true }),
+    collections.tickets.createIndex({ publicationStatus: 1, approvedChannelMessageId: 1 }),
     collections.ticketStatusEvents.createIndex({ ticketId: 1, createdAt: 1 }),
     collections.ticketSequences.createIndex({ year: 1 }, { unique: true }),
     collections.telegramUpdates.createIndex({ updateId: 1 }, { unique: true }),

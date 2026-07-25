@@ -1,8 +1,6 @@
 node_modules
 .next
 dist
-.env
-.env.*
 !.env.example
 apps/api/uploads
 apps/api/prisma/*.db
@@ -11,3 +9,4 @@ apps
 packages
 coverage
 .DS_Store
+config.bat

@@ -1,6 +1,6 @@
 import { env } from "@/lib/env";
 
-type TelegramResult = { ok: true; result?: unknown } | { ok: false; description?: string };
+type TelegramResult = { ok: true; result?: unknown } | { ok: false; error_code?: number; description?: string };
 
 export async function callTelegram(method: string, body: unknown): Promise<TelegramResult> {
   if (!env.TELEGRAM_BOT_TOKEN) return { ok: false, description: "bot token missing" };

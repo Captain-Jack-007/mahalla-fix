@@ -20,6 +20,7 @@ const envSchema = z.object({
   TELEGRAM_BOT_USERNAME: z.string().optional(),
   TELEGRAM_ADMIN_CHAT_ID: z.string().optional(),
   TELEGRAM_ADMIN_USER_IDS: z.string().default(""),
+  TELEGRAM_APPROVED_CHANNEL_ID: z.string().optional(),
   TELEGRAM_AUTH_MAX_AGE_SECONDS: z.coerce.number().int().positive().default(86400),
   MONGODB_URI: z.string().optional(),
   MONGODB_DB: z.string().optional(),

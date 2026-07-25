@@ -7,7 +7,16 @@ import {
   withMongoTransaction
 } from "@/lib/db";
 import { HttpError } from "@/lib/http";
-import { notifyCitizenStatus, sendAdminTicketMessage } from "@/lib/telegram/notifications";
+import { adminUserIdSet, env } from "@/lib/env";
+import {
+  editApprovedChannelPost,
+  notifyCitizenAccepted,
+  notifyCitizenStatus,
+  publishApprovedTicketToChannel,
+  sendAdminTicketMessage,
+  updateAdminTicketMessage,
+  type PublicTicketForTelegram
+} from "@/lib/telegram/notifications";
 import {
   departmentForCategory,
   formatPublicTicketId,
@@ -20,6 +29,8 @@ import { createTicketSchema, type CreateTicketInput } from "./schemas";
 import { isValidStatusTransition } from "./status-machine";
 
 type TicketWithEvents = TicketDocument & { statusEvents?: TicketStatusEventDocument[] };
+
+type ApprovalSource = "callback" | "reply_text";
 
 type StatusUpdateResult =
   | {
@@ -76,7 +87,26 @@ export async function createTicket(userId: string, input: CreateTicketInput) {
         duplicateOfTicketId: null,
         confirmationCount: 0,
         adminMessageId: null,
+        adminGroupChatId: null,
+        adminGroupMessageId: null,
         adminDeliveryError: null,
+        moderationStatus: "pending_review",
+        workStatus: "new",
+        publicationStatus: "not_published",
+        publicationAttempts: 0,
+        lastPublicationAttemptAt: null,
+        approvedBy: null,
+        approvedAt: null,
+        approvalSource: null,
+        approvedChannelChatId: null,
+        approvedChannelMessageId: null,
+        approvedChannelMessageType: null,
+        publicationErrorCode: null,
+        publicationErrorDescription: null,
+        originalReportSnapshot: null,
+        correctedReportSnapshot: null,
+        acceptanceNotificationSentAt: null,
+        acceptanceNotificationError: null,
         createdAt: now,
         updatedAt: now,
         resolvedAt: null
@@ -126,6 +156,8 @@ export async function createTicket(userId: string, input: CreateTicketInput) {
     {
       $set: {
         adminMessageId: delivery.messageId,
+        adminGroupChatId: env.TELEGRAM_ADMIN_CHAT_ID ?? null,
+        adminGroupMessageId: delivery.messageId,
         adminDeliveryError: delivery.error,
         updatedAt: new Date()
       }
@@ -133,6 +165,152 @@ export async function createTicket(userId: string, input: CreateTicketInput) {
   );
   const updated = await findTicketById(ticket._id);
   return { ticket: updated ?? ticket, idempotent: false };
+}
+
+export async function approveTicket(input: {
+  publicTicketId?: string | undefined;
+  adminGroupChatId: string;
+  adminGroupMessageId?: number | undefined;
+  adminTelegramUserId: string;
+  adminDisplayName?: string | null | undefined;
+  source: ApprovalSource;
+}) {
+  await ensureMongoIndexes();
+  assertAuthorizedAdmin(input.adminTelegramUserId);
+  assertAdminGroup(input.adminGroupChatId);
+
+  const collections = await getCollections();
+  const ticket = input.publicTicketId
+    ? await collections.tickets.findOne({ publicTicketId: input.publicTicketId })
+    : input.adminGroupMessageId
+      ? await collections.tickets.findOne({ adminGroupChatId: input.adminGroupChatId, adminGroupMessageId: input.adminGroupMessageId })
+      : null;
+  if (!ticket) throw new HttpError(404, "TICKET_NOT_FOUND", "Ticket topilmadi");
+
+  const owner = await collections.users.findOne(
+    { _id: ticket.userId },
+    { projection: { telegramUserId: 1, languagePreference: 1, languageCode: 1, firstName: 1, lastName: 1, username: 1 } }
+  );
+  if (!owner) throw new HttpError(503, "TICKET_OWNER_MISSING", "Ticket egasi topilmadi");
+
+  const currentStatus = ticketStatusSchema.parse(ticket.status);
+  if (!["submitted", "accepted"].includes(currentStatus)) {
+    return { ticket, changed: false, published: false, reason: "invalid_transition" as const };
+  }
+  if (ticket.approvedChannelMessageId && ticket.publicationStatus === "published") {
+    return { ticket, changed: false, published: false, reason: "duplicate" as const };
+  }
+
+  const now = new Date();
+  const snapshot = publicReportSnapshot(ticket);
+  const reserved = await collections.tickets.findOneAndUpdate(
+    {
+      _id: ticket._id,
+      status: { $in: ["submitted", "accepted"] },
+      $or: [
+        { approvedChannelMessageId: null },
+        { approvedChannelMessageId: { $exists: false } }
+      ],
+      $and: [{
+        $or: [
+          { publicationStatus: { $in: ["not_published", "failed"] } },
+          { publicationStatus: null },
+          { publicationStatus: { $exists: false } }
+        ]
+      }]
+    },
+    {
+      $set: {
+        status: "accepted",
+        moderationStatus: "approved",
+        workStatus: "accepted",
+        publicationStatus: "publishing",
+        lastPublicationAttemptAt: now,
+        approvedBy: input.adminTelegramUserId,
+        approvedAt: ticket.approvedAt ?? now,
+        approvalSource: input.source,
+        approvedChannelChatId: env.TELEGRAM_APPROVED_CHANNEL_ID ?? null,
+        publicationErrorCode: null,
+        publicationErrorDescription: null,
+        originalReportSnapshot: ticket.originalReportSnapshot ?? snapshot,
+        correctedReportSnapshot: ticket.correctedReportSnapshot ?? snapshot,
+        updatedAt: now
+      },
+      $inc: { publicationAttempts: 1 }
+    },
+    { returnDocument: "after" }
+  );
+
+  if (!reserved) {
+    const latest = await collections.tickets.findOne({ _id: ticket._id });
+    return { ticket: latest ?? ticket, changed: false, published: false, reason: "duplicate" as const };
+  }
+
+  if (currentStatus !== "accepted") {
+    await collections.ticketStatusEvents.insertOne({
+      _id: new ObjectId(),
+      ticketId: ticket._id,
+      previousStatus: currentStatus,
+      newStatus: "accepted",
+      changedBy: "admin",
+      telegramAdminUserId: input.adminTelegramUserId,
+      notificationReservedAt: null,
+      notificationSentAt: null,
+      notificationError: null,
+      createdAt: now
+    });
+  }
+
+  if (!env.TELEGRAM_APPROVED_CHANNEL_ID) {
+    const failed = await setPublicationFailure(ticket._id, "TELEGRAM_APPROVED_CHANNEL_ID_MISSING", "Approved channel is not configured");
+    await updateOperatorMessageAfterApproval(failed ?? reserved, input.adminDisplayName);
+    await notifyAcceptance(owner.telegramUserId, ticket.publicTicketId, ticket._id);
+    return { ticket: failed ?? reserved, changed: true, published: false, reason: "publication_failed" as const };
+  }
+
+  const publication = await publishApprovedTicketToChannel({
+    chatId: env.TELEGRAM_APPROVED_CHANNEL_ID,
+    ticket: toPublicTelegramTicket(reserved),
+    status: "accepted"
+  });
+
+  if (!publication.ok || !publication.messageId) {
+    const failed = await setPublicationFailure(
+      ticket._id,
+      publication.errorCode ?? "TELEGRAM_PUBLICATION_FAILED",
+      publication.errorDescription ?? "Telegram publication failed"
+    );
+    await updateOperatorMessageAfterApproval(failed ?? reserved, input.adminDisplayName);
+    await notifyAcceptance(owner.telegramUserId, ticket.publicTicketId, ticket._id);
+    return { ticket: failed ?? reserved, changed: true, published: false, reason: "publication_failed" as const };
+  }
+
+  const published = await collections.tickets.findOneAndUpdate(
+    { _id: ticket._id, publicationStatus: "publishing" },
+    {
+      $set: {
+        publicationStatus: "published",
+        approvedChannelChatId: env.TELEGRAM_APPROVED_CHANNEL_ID,
+        approvedChannelMessageId: publication.messageId,
+        approvedChannelMessageType: publication.messageType,
+        publicationErrorCode: null,
+        publicationErrorDescription: null,
+        updatedAt: new Date()
+      }
+    },
+    { returnDocument: "after" }
+  );
+  const finalTicket = published ?? reserved;
+  await updateOperatorMessageAfterApproval(finalTicket, input.adminDisplayName);
+  await notifyAcceptance(owner.telegramUserId, ticket.publicTicketId, ticket._id);
+  return { ticket: finalTicket, changed: true, published: true, reason: "approved" as const };
+}
+
+export async function findTicketByAdminGroupMessage(input: { adminGroupChatId: string; adminGroupMessageId: number }) {
+  await ensureMongoIndexes();
+  assertAdminGroup(input.adminGroupChatId);
+  const { tickets } = await getCollections();
+  return tickets.findOne({ adminGroupChatId: input.adminGroupChatId, adminGroupMessageId: input.adminGroupMessageId });
 }
 
 export async function listUserTickets(userId: string) {
@@ -194,6 +372,8 @@ export async function updateTicketStatus(input: {
       {
         $set: {
           status: requestedStatus,
+          moderationStatus: requestedStatus === "rejected" ? "rejected" : (ticket.moderationStatus ?? "approved"),
+          workStatus: workStatusForTicketStatus(requestedStatus),
           updatedAt: now,
           resolvedAt: requestedStatus === "resolved" ? now : ticket.resolvedAt
         }
@@ -244,6 +424,23 @@ export async function updateTicketStatus(input: {
   });
 }
 
+export async function updateApprovedPublicationForStatus(ticket: TicketDocument) {
+  if (!ticket.approvedChannelChatId || !ticket.approvedChannelMessageId || !ticket.approvedChannelMessageType) {
+    return { edited: false, skipped: true, error: null };
+  }
+  const status = ticketStatusSchema.parse(ticket.status);
+  const result = await editApprovedChannelPost({
+    chatId: ticket.approvedChannelChatId,
+    messageId: ticket.approvedChannelMessageId,
+    messageType: ticket.approvedChannelMessageType,
+    ticket: toPublicTelegramTicket(ticket),
+    status
+  });
+  return result.ok
+    ? { edited: true, skipped: false, error: null }
+    : { edited: false, skipped: false, error: result.description ?? "Telegram approved post edit failed" };
+}
+
 export async function notifyStatusChange(result: StatusUpdateResult) {
   if (!result.changed) return { sent: false, skipped: true, error: null };
   await ensureMongoIndexes();
@@ -279,6 +476,104 @@ export async function notifyStatusChange(result: StatusUpdateResult) {
     }
   );
   return { sent: notification.sent, skipped: false, error: notification.error };
+}
+
+async function setPublicationFailure(ticketId: ObjectId, code: string, description: string) {
+  const { tickets } = await getCollections();
+  return tickets.findOneAndUpdate(
+    { _id: ticketId },
+    {
+      $set: {
+        publicationStatus: "failed",
+        publicationErrorCode: code,
+        publicationErrorDescription: description,
+        updatedAt: new Date()
+      }
+    },
+    { returnDocument: "after" }
+  );
+}
+
+async function updateOperatorMessageAfterApproval(ticket: TicketDocument, adminDisplayName?: string | null) {
+  const chatId = ticket.adminGroupChatId ?? env.TELEGRAM_ADMIN_CHAT_ID;
+  const messageId = ticket.adminGroupMessageId ?? ticket.adminMessageId;
+  if (!chatId || !messageId) return;
+  await updateAdminTicketMessage({
+    chatId,
+    messageId,
+    ticket: toPublicTelegramTicket(ticket),
+    status: ticketStatusSchema.parse(ticket.status),
+    approvedByName: adminDisplayName ?? null,
+    publicationStatus: ticket.publicationStatus ?? null
+  });
+}
+
+async function notifyAcceptance(telegramUserId: string, publicTicketId: string, ticketId: ObjectId) {
+  const { tickets } = await getCollections();
+  const ticket = await tickets.findOne({ _id: ticketId }, { projection: { acceptanceNotificationSentAt: 1 } });
+  if (ticket?.acceptanceNotificationSentAt) return;
+  const notification = await notifyCitizenAccepted(telegramUserId, publicTicketId);
+  await tickets.updateOne(
+    { _id: ticketId },
+    {
+      $set: {
+        acceptanceNotificationSentAt: notification.sent ? new Date() : null,
+        acceptanceNotificationError: notification.error
+      }
+    }
+  );
+}
+
+function assertAuthorizedAdmin(adminTelegramUserId: string) {
+  if (!adminUserIdSet().has(adminTelegramUserId)) {
+    throw new HttpError(403, "ADMIN_FORBIDDEN", "Bu amal uchun ruxsat yo'q");
+  }
+}
+
+function assertAdminGroup(chatId: string) {
+  if (!env.TELEGRAM_ADMIN_CHAT_ID || chatId !== env.TELEGRAM_ADMIN_CHAT_ID) {
+    throw new HttpError(403, "ADMIN_CHAT_FORBIDDEN", "Bu chatda amal bajarib bo'lmaydi");
+  }
+}
+
+function workStatusForTicketStatus(status: TicketStatus): NonNullable<TicketDocument["workStatus"]> {
+  if (status === "submitted") return "new";
+  if (status === "accepted") return "accepted";
+  if (status === "in_progress") return "in_progress";
+  if (status === "resolved") return "resolved";
+  return "new";
+}
+
+function toPublicTelegramTicket(ticket: TicketDocument): PublicTicketForTelegram {
+  return {
+    publicTicketId: ticket.publicTicketId,
+    imageUrl: ticket.imageUrl,
+    category: ticketCategorySchema.parse(ticket.category),
+    severity: ticketSeveritySchema.parse(ticket.severity),
+    description: ticket.description,
+    aiConfidence: ticket.aiConfidence,
+    address: ticket.address,
+    latitude: ticket.latitude,
+    longitude: ticket.longitude,
+    createdAt: ticket.createdAt,
+    resolvedAt: ticket.resolvedAt,
+    status: ticketStatusSchema.parse(ticket.status)
+  };
+}
+
+function publicReportSnapshot(ticket: TicketDocument): Record<string, unknown> {
+  return {
+    publicTicketId: ticket.publicTicketId,
+    imageUrl: ticket.imageUrl,
+    category: ticket.category,
+    severity: ticket.severity,
+    departmentCode: ticket.departmentCode,
+    description: ticket.description,
+    latitude: ticket.latitude,
+    longitude: ticket.longitude,
+    address: ticket.address,
+    createdAt: ticket.createdAt
+  };
 }
 
 async function findTicketByIdempotencyKey(userId: ObjectId, idempotencyKey: string, session?: ClientSession) {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseStatusCallback } from "../../lib/telegram/callbacks";
+import {
+  isApprovalReplyText,
+  normalizeApprovalReplyText,
+  parseStatusCallback,
+  parseTicketActionCallback,
+  statusForTicketAction
+} from "../../lib/telegram/callbacks";
+import { formatApprovedChannelPost, isSafePublicPhotoUrl, statusButtons } from "../../lib/telegram/notifications";
 import {
   buildLanguageSelectMessage,
   buildWelcomeMessage,
@@ -20,6 +27,72 @@ describe("Telegram callbacks", () => {
   it("rejects malformed callbacks", () => {
     expect(() => parseStatusCallback("ticket_status:abc:accepted")).toThrow();
     expect(() => parseStatusCallback("ticket_status:MF-2026-000123:done")).toThrow();
+  });
+
+  it("parses compact ticket action callbacks", () => {
+    expect(parseTicketActionCallback("ticket:approve:MF-2026-000123")).toEqual({
+      action: "approve",
+      publicTicketId: "MF-2026-000123"
+    });
+    expect(statusForTicketAction("reject")).toBe("rejected");
+    expect(statusForTicketAction("progress")).toBe("in_progress");
+    expect(statusForTicketAction("resolve")).toBe("resolved");
+    expect(() => parseTicketActionCallback("ticket:approve:unsafe-id")).toThrow();
+  });
+
+  it("normalizes only exact approval reply phrases", () => {
+    expect(normalizeApprovalReplyText("  QABUL   QILINDI  ")).toBe("qabul qilindi");
+    expect(isApprovalReplyText("Qabul qilindi")).toBe(true);
+    expect(isApprovalReplyText("qabul qilindi")).toBe(true);
+    expect(isApprovalReplyText("QABUL QILINDI")).toBe(true);
+    expect(isApprovalReplyText("Принято")).toBe(true);
+    expect(isApprovalReplyText(" принято ")).toBe(true);
+    expect(isApprovalReplyText("qabul")).toBe(false);
+    expect(isApprovalReplyText("qilindi shekilli")).toBe(false);
+    expect(isApprovalReplyText("qabul qilinmasin")).toBe(false);
+  });
+
+  it("builds approval and post-approval operator keyboards", () => {
+    expect(statusButtons("MF-2026-000123", "submitted")).toEqual([
+      [{ text: "✅ Qabul qilindi", callback_data: "ticket:approve:MF-2026-000123" }],
+      [{ text: "✏️ Tahrirlash", callback_data: "ticket:edit:MF-2026-000123" }],
+      [{ text: "❌ Rad etildi", callback_data: "ticket:reject:MF-2026-000123" }]
+    ]);
+    expect(statusButtons("MF-2026-000123", "accepted")).toEqual([
+      [{ text: "👷 Mas'ulga biriktirish", callback_data: "ticket:progress:MF-2026-000123" }],
+      [{ text: "🚧 Jarayonda", callback_data: "ticket:progress:MF-2026-000123" }],
+      [{ text: "✅ Hal qilindi", callback_data: "ticket:resolve:MF-2026-000123" }]
+    ]);
+    expect(statusButtons("MF-2026-000123", "accepted", true)[0]?.[0]?.callback_data).toBe("ticket:retry_publish:MF-2026-000123");
+  });
+
+  it("formats a sanitized approved-channel post without citizen identifiers", () => {
+    const post = formatApprovedChannelPost({
+      publicTicketId: "MF-2026-000124",
+      imageUrl: "https://blob.vercel-storage.com/report.jpg",
+      category: "road_pothole",
+      severity: "high",
+      description: "Yo'l qoplamasi buzilgan va transport harakatiga xavf tug'dirmoqda.",
+      aiConfidence: 0.9,
+      address: "Yashnobod tumani",
+      latitude: 41.3,
+      longitude: 69.2,
+      createdAt: new Date("2026-07-25T00:00:00.000Z")
+    }, "accepted");
+
+    expect(post).toContain("✅ <b>QABUL QILINGAN MUROJAAT</b>");
+    expect(post).toContain("🎫 <b>Murojaat:</b> MF-2026-000124");
+    expect(post).toContain("📌 <b>Holat:</b> Qabul qilindi");
+    expect(post).toContain("🗺 <b>Xarita:</b> https://www.google.com/maps?q=41.3,69.2");
+    expect(post).not.toMatch(/telegramUserId|username|ObjectId|storageKey|admin/i);
+  });
+
+  it("accepts only safe public raster image URLs for Telegram photo publication", () => {
+    expect(isSafePublicPhotoUrl("https://blob.vercel-storage.com/report.jpg")).toBe(true);
+    expect(isSafePublicPhotoUrl("https://blob.vercel-storage.com/report.webp?download=1")).toBe(true);
+    expect(isSafePublicPhotoUrl("http://blob.vercel-storage.com/report.jpg")).toBe(false);
+    expect(isSafePublicPhotoUrl("https://user:pass@blob.vercel-storage.com/report.jpg")).toBe(false);
+    expect(isSafePublicPhotoUrl("https://blob.vercel-storage.com/report.svg")).toBe(false);
   });
 
   it("parses plain start, bot-username start, and deep-link payloads", () => {
