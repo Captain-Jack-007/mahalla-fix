@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { z } from "zod";
+import { z, ZodError } from "zod";
 
 const telegramUserSchema = z.object({
   id: z.number().int(),
@@ -17,6 +17,16 @@ export type ValidatedTelegramUser = {
   languageCode: string | null;
 };
 
+export class TelegramInitDataError extends Error {
+  constructor(
+    public readonly reason: "malformed" | "signature_invalid" | "expired",
+    message: string
+  ) {
+    super(message);
+    this.name = "TelegramInitDataError";
+  }
+}
+
 export function validateTelegramInitData(input: {
   initData: string;
   botToken: string;
@@ -27,7 +37,9 @@ export function validateTelegramInitData(input: {
   const hash = params.get("hash");
   const authDateRaw = params.get("auth_date");
   const userRaw = params.get("user");
-  if (!hash || !authDateRaw || !userRaw) throw new Error("Telegram sessiyasi to'liq emas");
+  if (!hash || !authDateRaw || !userRaw) {
+    throw new TelegramInitDataError("malformed", "Telegram initData to'liq emas");
+  }
 
   params.delete("hash");
   const dataCheckString = Array.from(params.entries())
@@ -37,15 +49,28 @@ export function validateTelegramInitData(input: {
 
   const secret = crypto.createHmac("sha256", "WebAppData").update(input.botToken).digest();
   const expectedHash = crypto.createHmac("sha256", secret).update(dataCheckString).digest("hex");
-  if (!safeHexEqual(hash, expectedHash)) throw new Error("Telegram sessiyasi haqiqiy emas");
+  if (!safeHexEqual(hash, expectedHash)) {
+    throw new TelegramInitDataError("signature_invalid", "Telegram imzosi haqiqiy emas");
+  }
 
   const authDateSeconds = Number(authDateRaw);
   const nowSeconds = Math.floor((input.now ?? new Date()).getTime() / 1000);
-  if (!Number.isInteger(authDateSeconds) || nowSeconds - authDateSeconds > input.maxAgeSeconds) {
-    throw new Error("Telegram sessiyasi eskirgan");
+  if (!Number.isInteger(authDateSeconds)) {
+    throw new TelegramInitDataError("malformed", "Telegram auth_date noto'g'ri");
+  }
+  if (nowSeconds - authDateSeconds > input.maxAgeSeconds) {
+    throw new TelegramInitDataError("expired", "Telegram sessiyasi eskirgan");
   }
 
-  const user = telegramUserSchema.parse(JSON.parse(userRaw));
+  let user;
+  try {
+    user = telegramUserSchema.parse(JSON.parse(userRaw));
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof ZodError) {
+      throw new TelegramInitDataError("malformed", "Telegram user ma'lumoti noto'g'ri");
+    }
+    throw error;
+  }
   return {
     telegramUserId: String(user.id),
     firstName: user.first_name ?? null,
@@ -56,6 +81,7 @@ export function validateTelegramInitData(input: {
 }
 
 function safeHexEqual(left: string, right: string): boolean {
+  if (!/^[a-f0-9]+$/i.test(left) || left.length !== right.length) return false;
   const leftBuffer = Buffer.from(left, "hex");
   const rightBuffer = Buffer.from(right, "hex");
   return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
